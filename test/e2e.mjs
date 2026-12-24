@@ -61,7 +61,8 @@ async function main() {
   let relay = await serve({ ...options, port: 0 }); const port = relay.port; ends.push(() => relay.close());
 
   const plot = spawn("python3", [PLOT + "/tools/voice_test.py", "serve"], { stdio: ["pipe", "pipe", "inherit"] }); ends.push(() => plot.kill());
-  const lines = createInterface(plot.stdout)[Symbol.asyncIterator](), tell = (q) => plot.stdin.write(JSON.stringify(q) + "\n"), ask = async (q) => { tell(q); return JSON.parse((await lines.next()).value); };
+  const lines = [], takers = []; createInterface(plot.stdout).on("line", (l) => { const t = takers.shift(); if (t) t(l); else lines.push(l); });
+  const line = () => lines.length ? lines.shift() : new Promise((done) => takers.push(done)), tell = (q) => plot.stdin.write(JSON.stringify(q) + "\n"), ask = async (q) => { tell(q); return JSON.parse(await line()); };
   tell({ people: 3, relay: `http://127.0.0.1:${port}/plot`, lag: 60 });
   const put = async (i, x, z, yaw = 0, ms = 900) => { tell({ at: [i, x, 64, z, yaw] }); await wait(ms); };
 

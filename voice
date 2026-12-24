@@ -111,7 +111,7 @@ async function run(quick) {
     try { const q = JSON.parse(readFileSync(RUN + "pace.json", "utf8")); if ([1, 2, 3, 4].includes(q.every) && [0, 1].includes(q.way)) room.pace = q; } catch {}          // to try things while it runs
     const posts = (room.posts - was[0]) / 5, missed = Math.max(0, room.missed - was[1]), used = process.cpuUsage(cpu); was = [room.posts, room.missed]; cpu = process.cpuUsage();
     if (posts > 0 !== posting) { posting = posts > 0; say(posting ? "plot: posting" : "plot: no more posts"); }
-    writeFileSync(STATE, JSON.stringify({ tunnel: t.up > 0, address: quick ? t.address : s.relay, posts, missed, bad: room.bad, connected: room.sessions.size, pairs: room.links.size, memory: Math.round(process.memoryUsage.rss() / 1e6), cpu: (used.user + used.system) / 5e4 }));
+    writeFileSync(STATE, JSON.stringify({ tunnel: t.up > 0, address: quick ? t.address : s.relay, posts, missed, bad: room.bad, connected: room.sessions.size, pairs: room.links.size, people: room.lines(), memory: Math.round(process.memoryUsage.rss() / 1e6), cpu: (used.user + used.system) / 5e4 }));
   }, 5000);
   const stop = () => {
     if (t.stopping) return;
@@ -129,7 +129,7 @@ function status() {
   tunnel     ${q.tunnel ? "connected" : "NOT connected"} (${q.address || "no address yet"})
   plot       ${q.posts ? `${q.posts.toFixed(1)} posts a second, ${q.missed} missing in the last 5 s` : "no posts"}${q.bad?.[1] ? `; it has counted ${q.bad[1]} that went wrong, the last with ${q.bad[0]}` : ""}
   connected  ${q.connected} players, ${q.pairs} pairs near each other
-  uses       ${q.cpu.toFixed(1)}% of one processor, ${q.memory} MB (without cloudflared)`);
+${(q.people ?? []).map((p, i) => `  player ${i + 1}   sent ${p.sent} pieces, got ${p.got}; hears ${p.near}, the nearest is ${p.best === null ? "nobody" : p.best + " blocks off"}${p.onPlot ? "" : ", NOT in the plot's posts"}${p.alive || !p.onPlot ? "" : ", dead"}\n`).join("")}  uses       ${q.cpu.toFixed(1)}% of one processor, ${q.memory} MB (without cloudflared)`);
 }
 
 async function start(quick) {

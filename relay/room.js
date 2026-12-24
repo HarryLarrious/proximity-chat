@@ -35,7 +35,8 @@ export class Room {
     this.waiting = new Set();     // and not yet
     this.links = new Map();       // "a|b" -> { id, raw, key, a, b, outside, shut, looked, toA, toB }: a pair; toA: a hears b
     this.era = this.eraBefore = null; this.seq = 0; this.postAt = now; this.posts = this.missed = 0;
-    this.pace = { every: 1, way: 0 };     // once two are connected: ticks between posts; way 1: the plot asks for every answer
+    this.pace = { every: 1, way: 1 };     // once two are connected: ticks between posts; way 1: the plot asks for every answer. Of posts
+                                          // whose answer it does not ask for, DiamondFire loses most (seen 2026-12-24)
     this.bad = [0, 0];            // what the plot says went wrong on its side
   }
 
@@ -56,7 +57,7 @@ export class Room {
       const l = w.length === 3 && this.links.get(pair(String(w[0]), String(w[1]))); if (l) { l.shut = w[2] === 1; l.looked = now; }
       this.move(now);
     } else if (b.e === this.era) this.missed--;                            // late, not lost
-    return { e: b.e, n: this.seq, on: [...this.sessions.keys()], every: this.every(now), ask: this.ask(), no, way: this.pace.way };
+    return { e: b.e, n: this.seq, on: [...this.sessions.keys()], every: this.every(now), ask: this.ask(), no, yes: c.map((q) => q[0]).filter((x) => !no.includes(x)), way: this.pace.way };
   }
 
   /** That player has typed the code: the browser showing it is his. True also when it already was, as posts repeat it. */
@@ -71,7 +72,7 @@ export class Room {
 
   /** Ticks to the next post: every one as soon as two are connected. */
   every(now) {
-    if (this.sessions.size >= 2) return this.pace.every;
+    if (this.sessions.size >= 2 || this.pace.always) return this.pace.every;       // always: to measure with nobody connected
     for (const id of this.sessions.keys()) if (!this.people.has(id)) return RULES.soon;
     return RULES.idle;
   }
@@ -139,13 +140,23 @@ export class Room {
     s.clips = Math.min(RULES.clipBurst, s.clips + (now - s.clipAt) / 1000 * RULES.clips); s.clipAt = now;
     if (piece.length < 2 || piece.length > RULES.clipMost || piece[0] > 1) return this.end(s, "rules");
     if (s.clips < 1) return;                                               // too many: the rest is lost
-    s.clips--;
+    s.clips--; s.talked = (s.talked ?? 0) + 1;
     for (const l of this.links.values()) {
       const to = l.a === s.id && l.toB ? l.b : l.b === s.id && l.toA ? l.a : null;
       if (!to) continue;
       const out = new Uint8Array(6 + piece.length); out.set(l.raw); out.set(piece, 6);
-      this.sessions.get(to)?.play(out);
+      const who = this.sessions.get(to); if (who) { who.play(out); who.heard = (who.heard ?? 0) + 1; }
     }
+  }
+
+  /** For ./voice status: one line for each who is connected, without saying who. Pieces of voices sent and got, how many are in earshot. */
+  lines() {
+    return [...this.sessions.values()].map((s) => {
+      const at = this.people.get(s.id); let near = 0, best = Infinity;
+      for (const o of this.sessions.values()) if (o !== s && at && this.people.has(o.id)) { const d = distance(at, this.people.get(o.id)); if (d < best) best = d; }
+      for (const l of this.links.values()) if ((l.a === s.id && l.toA) || (l.b === s.id && l.toB)) near++;
+      return { sent: s.talked ?? 0, got: s.heard ?? 0, near, best: Number.isFinite(best) ? Math.round(best) : null, onPlot: !!at, alive: !!at?.alive };
+    });
   }
 
   // ---------------------------------------------------------------- browsers

@@ -42,7 +42,7 @@ test("codes: made for a browser, one use, three minutes, no guessing", () => {
   assert.deepEqual(type(ca, "7"), []); assert.ok(a.open && a.s.ready && a.s.id === "7");
   assert.deepEqual(type(ca, "7"), []); assert.equal(t.room.sessions.size, 1); assert.ok(a.open);                // the plot repeats it
   assert.deepEqual(type(ca, "8"), [ca]); assert.equal(a.s.id, "7");                                               // somebody else types it too
-  a.say({ t: "new" }); assert.equal(a.last("bye").why, "rules"); assert.deepEqual(type(ca, "8"), [ca]);
+  assert.deepEqual(t.post({ c: [[ca, "7"], ["nope00", "7"]] }).yes, [ca]); a.say({ t: "new" }); assert.equal(a.last("bye").why, "rules"); assert.deepEqual(type(ca, "8"), [ca]);
   const [b, cb] = show(); t.now += 180001; assert.deepEqual(type(cb, "7"), [cb]); t.room.tick(t.now); assert.equal(b.last("bye").why, "late"); assert.equal(t.room.codes.size, 0);
   const [c, cc] = show(); t.room.end(c.s); assert.deepEqual(type(cc, "7"), [cc]); assert.equal(t.room.codes.size, 0);            // the page was closed
   const [d, cd] = show(), [e, ce] = show(); assert.notEqual(cd, ce); type(cd, "7"); type(ce, "7"); assert.equal(d.last("bye").why, "elsewhere"); assert.ok(e.open); assert.equal(t.room.sessions.size, 1);

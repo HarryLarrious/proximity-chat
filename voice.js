@@ -64,12 +64,17 @@ async function listen(c) {
   const code = (piece) => { const d = new AudioData({ format: "f32-planar", sampleRate: rate, numberOfFrames: piece.length, numberOfChannels: 1, timestamp: at, data: piece }); at += 20000; c.coder.encode(d); d.close(); };
   tap.port.onmessage = ({ data }) => {
     if (call !== c || c.coder.state !== "configured") return;
+    if (open && !c.talked) { c.talked = 1; tell(c); }
     if (Math.sqrt(data.reduce((a, x) => a + x * x, 0) / data.length) > .002) { if (!open) first = 1; open = 20; } else if (open) open--;
     if (!open || !ready(c)) { before.push(data); if (before.length > 3) before.shift(); return; }
     while (before.length) code(before.shift());
     code(data);
   };
   from.connect(tap).connect(c.sound.destination);                         // (it gives out silence, but is only run when it leads somewhere)
+}
+/** Says how far it carries, as with nobody near all is silent, and whether the microphone gives anything. Not how many are near: that would give them away. */
+function tell(c) {
+  if (c.in) say("Connected. You hear the players within 48 blocks of you in the game who are connected too, and they hear you. " + (c.talked ? "Your microphone works." : "Say something to test your microphone."));
 }
 const ready = (c) => c.in && c.socket.readyState === 1 && c.socket.bufferedAmount < 16000;       // a slow line: rather leave some out than be late
 
@@ -104,7 +109,7 @@ function hear(c, m) {
   if (m.t === "code") say(`Now type this in the game:  @voice ${m.code}`);           // whoever does is who this browser belongs to
   if (m.t === "in") {
     c.pass = m.pass; c.tries = 0;
-    if (m.first) { c.in = true; mute.hidden = false; say("Connected. Players near you in the game hear you."); }
+    if (m.first) { c.in = true; mute.hidden = false; c.talked = 0; tell(c); }
   }
   if (m.t === "gone") drop(c, m.p);
   if (m.t === "hear") {
