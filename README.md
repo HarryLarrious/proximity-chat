@@ -1,7 +1,7 @@
 # Proximity chat
 
 Voice chat for a game on DiamondFire: you hear the players near you, from the side they stand on, quieter and duller with distance and
-gone at 48 blocks. Walls muffle, the dead are silent. Made for [tc-m4a1](https://github.com/HarryLarrious/tc-m4a1).
+gone at 48 blocks. Walls muffle, the dead are silent. The plot's code (`tc-m4a1`) is not public. Its resource pack is on the branch `pack-dist` here.
 
 **To join:** open [the page](https://harrylarrious.github.io/proximity-chat/), press Connect, and type `@voice` in the game with the code it shows,
 for example `@voice 123456`.

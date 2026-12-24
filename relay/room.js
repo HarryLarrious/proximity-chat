@@ -35,6 +35,8 @@ export class Room {
     this.waiting = new Set();     // and not yet
     this.links = new Map();       // "a|b" -> { id, raw, key, a, b, outside, shut, looked, toA, toB }: a pair; toA: a hears b
     this.era = this.eraBefore = null; this.seq = 0; this.postAt = now; this.posts = this.missed = 0;
+    this.pace = { every: 1, way: 0 };     // once two are connected: ticks between posts; way 1: the plot asks for every answer
+    this.bad = [0, 0];            // what the plot says went wrong on its side
   }
 
   // ---------------------------------------------------------------- the plot
@@ -45,7 +47,7 @@ export class Room {
     const p = b.p ?? [], c = b.c ?? [], w = b.w ?? [];
     if (![p, c, w].every(Array.isArray) || p.length > 100 || c.length > 100 || !p.every(row)) return null;
     if (!c.every((q) => Array.isArray(q) && typeof q[0] === "string" && q[0].length <= 40 && ID.test(q[1]))) return null;
-    this.posts++;
+    this.posts++; if (Array.isArray(b.x) && b.x.length === 2 && b.x.every(number)) this.bad = b.x;
     const no = c.filter(([code, id]) => !this.claim(code, String(id), now)).map((q) => q[0]);      // sent again until answered, so from any post
     if (b.e !== this.era && b.e !== this.eraBefore) { this.eraBefore = this.era; this.era = b.e; this.seq = b.n - 1; }
     if (b.e === this.era && b.n > this.seq) {
@@ -54,7 +56,7 @@ export class Room {
       const l = w.length === 3 && this.links.get(pair(String(w[0]), String(w[1]))); if (l) { l.shut = w[2] === 1; l.looked = now; }
       this.move(now);
     } else if (b.e === this.era) this.missed--;                            // late, not lost
-    return { e: b.e, n: this.seq, on: [...this.sessions.keys()], every: this.every(now), ask: this.ask(), no };
+    return { e: b.e, n: this.seq, on: [...this.sessions.keys()], every: this.every(now), ask: this.ask(), no, way: this.pace.way };
   }
 
   /** That player has typed the code: the browser showing it is his. True also when it already was, as posts repeat it. */
@@ -69,7 +71,7 @@ export class Room {
 
   /** Ticks to the next post: every one as soon as two are connected. */
   every(now) {
-    if (this.sessions.size >= 2) return 1;
+    if (this.sessions.size >= 2) return this.pace.every;
     for (const id of this.sessions.keys()) if (!this.people.has(id)) return RULES.soon;
     return RULES.idle;
   }
