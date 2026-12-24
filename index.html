@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; connect-src wss:; style-src 'unsafe-inline'; media-src blob:; base-uri 'none'; form-action 'none'">
+<title>Voice chat</title>
+<style>body { font: 18px system-ui, sans-serif; max-width: 34em; margin: 3em auto; padding: 0 1em } button { font: inherit; padding: .5em 1.2em } </style>
+<p>Turns your mic on.</p>
+<button id="connect">Connect</button>
+<button id="mute" hidden>Mute</button>
+<p id="status" role="status"></p>
+<script src="voice.js"></script>
+</html>

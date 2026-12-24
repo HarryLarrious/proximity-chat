@@ -1,0 +1,185 @@
+#!/usr/bin/env node
+// Voice chat's relay on this computer, with the tunnel that leads to it.
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { setPriority } from "node:os";
+import { createInterface } from "node:readline/promises";
+import { Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { settings } from "./settings.mjs";
+
+const at = (p) => fileURLToPath(new URL(p, import.meta.url));
+const SECRETS = at("secrets.json"), OWN = at("tunnel.json"), RUN = at("run/"), PID = RUN + "pid", STATE = RUN + "state.json", LOG = RUN + "log.txt";
+const HELP = `./voice setup     make secrets.json (once)
+./voice keys      asks for the keys from Cloudflare and puts them into it; again to change one
+./voice start     start the relay and the tunnel, in the background
+./voice stop      stop both
+./voice status    what is going on
+./voice run       the same as start, in this terminal; Ctrl+C stops it
+./voice service   how to have it started when you log in (systemd, off unless you turn it on)
+start quick, run quick: with a throw-away address from trycloudflare.com, for a first try`;
+
+const fail = (text) => { console.error(text); process.exit(1); };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** The process of an earlier start, if it is still that. */
+function running() {
+  try { const pid = +readFileSync(PID, "utf8"); return pid && readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(at("voice")) ? pid : 0; } catch { return 0; }
+}
+
+function secrets(quick) {
+  if (!existsSync(SECRETS)) fail("There is no secrets.json yet: ./voice setup");
+  if (statSync(SECRETS).mode & 0o077) fail("Others on this computer can read secrets.json: chmod 600 secrets.json");
+  const s = JSON.parse(readFileSync(SECRETS, "utf8"));
+  for (const [k, what] of [["plotSecret", "./voice setup makes it"], ["turnKeyId", "Cloudflare dashboard: Realtime, TURN"], ["turnKeyToken", "the same place"], ...(quick || existsSync(OWN) ? [] : [["tunnelToken", "Cloudflare dashboard: Networking, Tunnels"]])]) {
+    if (typeof s[k] !== "string" || !/^[\w+/=.-]{16,}$/.test(s[k])) fail(`secrets.json: ${k} is missing (${what})`);
+  }
+  return s;
+}
+
+function setup() {
+  if (existsSync(SECRETS)) return console.log("secrets.json is there already; nothing changed.");
+  const plotSecret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
+  writeFileSync(SECRETS, JSON.stringify({ plotSecret, turnKeyId: "", turnKeyToken: "", tunnelToken: "" }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+  chmodSync(SECRETS, 0o600);
+  console.log("Made secrets.json, which git ignores and only you can read. Next: ./voice keys");
+}
+
+/** Asks for the keys without showing them, so that they get into no command, history or log. Enter keeps what is there. */
+async function keys() {
+  if (!existsSync(SECRETS)) setup();
+  if (!process.stdin.isTTY) fail("./voice keys has to be run in a terminal.");
+  const s = JSON.parse(readFileSync(SECRETS, "utf8")), hidden = new Writable({ write: (d, e, done) => done() });
+  for (const [k, what] of [["turnKeyId", "TURN key: Token ID"], ["turnKeyToken", "TURN key: API token"], ...(existsSync(OWN) ? [] : [["tunnelToken", "Tunnel: token, or the whole command that has it"]])]) {
+    process.stdout.write(`${what}${s[k] ? " (Enter keeps the one there)" : ""}: `);
+    const ask = createInterface({ input: process.stdin, output: hidden, terminal: true });
+    ask.on("SIGINT", () => { console.log("\nStopped; nothing changed."); process.exit(1); });
+    const got = pick(k, await ask.question("")); ask.close();
+    if (got) s[k] = got;
+    console.log(got ? "ok" : s[k] ? "kept" : "that does not look right, left empty");
+  }
+  writeFileSync(SECRETS, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 }); chmodSync(SECRETS, 0o600);
+  console.log("Saved. Only you can read it. If the relay is running: ./voice stop, then start.");
+}
+/** The key in what was pasted, or "". */
+export function pick(k, text) {
+  const t = text.trim();
+  if (k === "tunnelToken") return /eyJ[\w+/=-]{40,}/.exec(t)?.[0] ?? "";
+  return /^[0-9a-f]{32,128}$/i.test(t) ? t : "";
+}
+
+/** tunnel.json: the tunnel made by `cloudflared tunnel create`, in place of a token. Only the relay is reached through it.
+ * cloudflared, started again whenever it ends. Its token goes by the environment: arguments can be seen by everybody on the computer. */
+function tunnel(port, token, quick, say, host) {
+  const own = !quick && existsSync(OWN);
+  writeFileSync(RUN + "cloudflared.yml", own ? JSON.stringify({ tunnel: JSON.parse(readFileSync(OWN, "utf8")).TunnelID, "credentials-file": OWN,
+    ingress: [{ hostname: host, service: `http://127.0.0.1:${port}` }, { service: "http_status:404" }] }) : "{}\n");                          // so that it does not read ~/.cloudflared/config.yml
+  const args = ["tunnel", "--config", RUN + "cloudflared.yml", "--no-autoupdate", "--metrics", "127.0.0.1:0", ...(quick ? ["--url", `http://127.0.0.1:${port}`] : ["run"])];
+  const t = { up: 0, address: "", stopping: false, child: null, tries: 0 };
+  const go = () => {
+    const c = t.child = spawn(process.env.CLOUDFLARED || "cloudflared", args, { env: { PATH: process.env.PATH, HOME: RUN, ...(quick || own ? {} : { TUNNEL_TOKEN: token }) }, stdio: ["ignore", "ignore", "pipe"] });
+    let rest = "";
+    c.stderr.on("data", (d) => {
+      const lines = (rest + d).split("\n"); rest = lines.pop().slice(-4000);
+      for (const l of lines) {
+        const found = /https:\/\/([a-z0-9-]+\.trycloudflare\.com)/.exec(l)?.[1];
+        if (found && found !== t.address) { t.address = found; say(`tunnel: this time the address is ${found}. In settings.json set "relay" to it, then: node settings.mjs, push voice.js, and tools/send.py of the plot`); }
+        if (l.includes("Registered tunnel connection")) { t.tries = 0; if (++t.up === 1) say("tunnel: connected"); }
+        if (/ (ERR|FTL) /.test(l) && Date.now() - (t.saidAt ?? 0) > 10e3) { t.saidAt = Date.now(); say("tunnel: " + l.replace(/^\S+ /, "").replace(/\b\d+\.\d+\.\d+\.\d+\b|\b(?:[0-9a-f]{1,4}:){3,}[0-9a-f:]*/gi, "<address>").slice(0, 200)); }
+      }
+    });
+    c.on("error", (e) => say(e.code === "ENOENT" ? "tunnel: cloudflared is not installed" : `tunnel: ${e.message}`));
+    c.on("close", (code) => {
+      t.up = 0; if (t.stopping) return;
+      const s = Math.min(60, 2 ** ++t.tries);
+      say(`tunnel: ended (${code}), again in ${s} s`); setTimeout(() => t.stopping || go(), s * 1000);
+    });
+  };
+  go();
+  return t;
+}
+
+async function run(quick) {
+  const s = settings(), key = secrets(quick), { serve } = await import("./home/server.js");
+  mkdirSync(RUN, { recursive: true });
+  const say = (text) => console.log(new Date().toLocaleTimeString("en-GB"), text);
+  try { setPriority(5); } catch {}                                         // the game comes first
+  const server = await serve({ port: s.port, hear: s.hear, page: new URL(s.page).origin, secrets: { plot: key.plotSecret, turnId: key.turnKeyId, turnToken: key.turnKeyToken } })
+    .catch((e) => fail(e.code === "EADDRINUSE" ? `Port ${s.port} is taken: is it running already? ./voice status` : e.message));
+  writeFileSync(PID, String(process.pid));
+  say(`relay: listening on 127.0.0.1:${s.port}, for this computer only`);
+  const t = tunnel(s.port, key.tunnelToken, quick, say, s.relay), room = server.relay.room;
+  let was = [0, 0], posting = false, cpu = process.cpuUsage();
+  const each = setInterval(() => {
+    const posts = (room.posts - was[0]) / 5, missed = Math.max(0, room.missed - was[1]), used = process.cpuUsage(cpu); was = [room.posts, room.missed]; cpu = process.cpuUsage();
+    if (posts > 0 !== posting) { posting = posts > 0; say(posting ? "plot: posting" : "plot: no more posts"); }
+    writeFileSync(STATE, JSON.stringify({ tunnel: t.up > 0, address: quick ? t.address : s.relay, posts, missed, connected: room.sessions.size, pairs: room.links.size, memory: Math.round(process.memoryUsage.rss() / 1e6), cpu: (used.user + used.system) / 5e4 }));
+  }, 5000);
+  const stop = () => {
+    if (t.stopping) return;
+    t.stopping = true; clearInterval(each); t.child?.kill("SIGTERM"); server.close(); rmSync(PID, { force: true }); rmSync(STATE, { force: true });
+    say("stopped"); setTimeout(() => { t.child?.kill("SIGKILL"); process.exit(0); }, 3000).unref();
+    t.child?.once("close", () => process.exit(0)); if (!t.child || t.child.exitCode !== null) process.exit(0);
+  };
+  for (const q of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(q, stop);
+}
+
+function status() {
+  if (!running()) return console.log("Voice chat is not running.");
+  let q; try { q = JSON.parse(readFileSync(STATE, "utf8")); } catch { return console.log("Voice chat is starting."); }
+  console.log(`Voice chat is running.
+  tunnel     ${q.tunnel ? "connected" : "NOT connected"} (${q.address || "no address yet"})
+  plot       ${q.posts ? `${q.posts.toFixed(1)} posts a second, ${q.missed} missing in the last 5 s` : "no posts"}
+  connected  ${q.connected} players, ${q.pairs} pairs near each other
+  uses       ${q.cpu.toFixed(1)}% of one processor, ${q.memory} MB (without cloudflared)`);
+}
+
+async function start(quick) {
+  if (running()) return status();
+  secrets(quick); settings();
+  mkdirSync(RUN, { recursive: true });
+  const log = openSync(LOG, "w", 0o600);
+  spawn(process.execPath, [at("voice"), "run", ...(quick ? ["quick"] : [])], { detached: true, stdio: ["ignore", log, log] }).unref();
+  for (let i = 0; i < 40; i++) {
+    await wait(500);
+    const text = readFileSync(LOG, "utf8");
+    if (/tunnel: (connected|cloudflared is not)/.test(text) || (i > 2 && !running())) break;
+  }
+  process.stdout.write(readFileSync(LOG, "utf8"));
+  console.log(running() ? "Started. ./voice stop ends it, ./voice status shows how it goes, run/log.txt what has happened." : "It did not start.");
+  process.exit(running() ? 0 : 1);
+}
+
+async function stop() {
+  const pid = running();
+  if (!pid) return console.log("Voice chat was not running.");
+  process.kill(pid, "SIGTERM");
+  for (let i = 0; i < 50 && running(); i++) await wait(100);
+  console.log(running() ? "It does not stop; its process is " + pid : "Stopped.");
+}
+
+function service() {
+  mkdirSync(RUN, { recursive: true });
+  const unit = RUN + "m4-voice.service";
+  writeFileSync(unit, `[Unit]
+Description=Voice chat relay
+[Service]
+ExecStart="${process.execPath}" "${at("voice")}" run
+Environment="PATH=${process.env.PATH}"
+Restart=always
+RestartSec=10
+Nice=5
+CPUWeight=30
+MemoryMax=400M
+NoNewPrivileges=yes
+[Install]
+WantedBy=default.target
+`);
+  console.log(`Nothing is turned on yet. Written: ${unit}
+  on:   ./voice stop; systemctl --user enable --now "${unit}"
+  off:  systemctl --user disable --now m4-voice
+  log:  journalctl --user -u m4-voice`);
+}
+
+const [what, how] = process.argv.slice(2);
+if (how && how !== "quick") fail(HELP);
+({ setup, keys, start: () => start(how), stop, status, run: () => run(how), service }[what] ?? (() => console.log(HELP)))();
