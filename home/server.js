@@ -29,11 +29,12 @@ export function serve({ port, ...options }) {
     if (!relay.welcome(q.headers.origin)) return no("403 Forbidden");
     sockets.handleUpgrade(q, socket, head, (ws) => {
       const send = (m) => { if (ws.readyState !== 1) return; if (ws.bufferedAmount > 1e6) ws.terminate(); else ws.send(JSON.stringify(m)); };       // one who does not read
-      const c = relay.connect(address(q), send, () => ws.close(1000));
+      const play = (piece) => { if (ws.readyState === 1 && ws.bufferedAmount < 20e3) ws.send(piece, { binary: true }); };       // a slow line loses some rather than hear all of it late
+      const c = relay.connect(address(q), send, () => ws.close(1000), play);
       if (!c) return ws.close(1013);
       ws.alive = true;
       ws.on("pong", () => { ws.alive = true; });
-      ws.on("message", (d, binary) => c.message(binary ? null : d.toString()));
+      ws.on("message", (d, binary) => binary ? c.voice(d) : c.message(d.toString()));
       ws.on("close", c.closed); ws.on("error", () => ws.terminate());
     });
   });

@@ -11,10 +11,11 @@ for example `@voice 123456`.
 - **The page** (`index.html`, `voice.js`) is on GitHub Pages. No framework, nothing from elsewhere.
 - **The plot** (`src/voice.tc` in tc-m4a1) posts where the connected players are, every tick once there are two: one web request a tick for the
   whole plot, as many as DiamondFire takes. It also tells everybody in chat when the relay comes or goes.
-- **The relay** (`relay/`) works out what each hears and tells the browsers that and nothing else: no names, places, distances or
-  numbers. It runs on one's own computer (`home/`) behind a Cloudflare Tunnel, or as a Worker (`cloudflare/`; at 20 posts a second that takes
-  the paid plan). It stores nothing and knows players only by a random number.
-- **The voices** go from browser to browser through Cloudflare's TURN servers only, so that nobody sees another's address.
+- **The relay** (`relay/`, and `home/` round it) runs on one's own computer behind a Cloudflare Tunnel, so no port is open and nobody sees its
+  address. It works out what each hears and tells the browsers that and nothing else: no names, places, distances or numbers. It stores
+  nothing and knows players only by a random number.
+- **The voices** go through the relay too, as Opus in pieces of 20 ms, and only to those who hear them just now. Browsers never connect to each
+  other, so nobody sees another's address. In silence nothing is sent. About 30 kbit/s for each voice and each who hears it, plus what the network adds.
 
 ## Setting it up, once
 
@@ -23,8 +24,7 @@ for example `@voice 123456`.
    `cloudflared tunnel --credentials-file tunnel.json create m4-voice`, then
    `cloudflared tunnel --config <a file with {}> route dns <the new tunnel's id> <host>`.
    (Or make it in the dashboard, service `http://127.0.0.1:8377`, and give its token to `./voice keys`.)
-2. Cloudflare dashboard, Realtime, TURN: create a key. `npm ci --omit=dev && ./voice keys` asks for its id and token and keeps them in
-   `secrets.json`.
+2. `npm ci --omit=dev && ./voice setup` makes `secrets.json` with the secret the plot shows.
 3. Put the host into `settings.json` and run `node settings.mjs`. It writes it into the page and into `src/voice.tc` of tc-m4a1, which it
    looks for next to this folder (or where `PLOT` says). Commit and push both.
 4. GitHub: Settings, Pages, deploy from the branch `main`, folder `/`.
@@ -36,10 +36,10 @@ Git ignores `secrets.json`, `tunnel.json` and `run/`: never add them, all else h
 ## Tests
 
 ```bash
-npm i && npm test                       # the relay, both ways of running it
+npm i && npm test                       # the relay and its server
 npm run day                             # a day in fast time
 node test/load.mjs                      # what it costs
-npm i --no-save node-turn && npm run e2e   # all of it with real browsers on this computer; needs tc-m4a1 next to this folder
+npm run e2e                             # all of it with real browsers on this computer; needs tc-m4a1 next to this folder
 ```
 
 ## Good to know

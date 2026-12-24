@@ -1,15 +1,15 @@
 // Who is connected, who is near whom, and what each may know. In memory only, and no calls to any platform.
 //
 // The plot calls a player by a number it made up: this never learns a name or Minecraft id. A browser learns
-// even less: for each voice in earshot a random id made for that pair, loudness, side and muffling.
+// even less: for each voice in earshot a random id made for that pair, loudness, side and muffling. A voice goes only to those
+// who hear it: from here to there, kept nowhere.
 import { distance, hearing } from "./hearing.js";
-import { cleanSignal } from "./signal.js";
 
 const ID = /^\d{1,12}$/;
 export const RULES = {
   codeLife: 180e3,        // ms from the code on the page to @voice in the game
   joinWithin: 10e3,       // an open socket that asks for none
-  link: 1.15, drop: 1.4,  // times the hearing distance: connect a pair before it is audible, let go later
+  link: 1.15, drop: 1.4,  // times the hearing distance: a pair is made before it is audible, and let go later
   hold: 3e3,              // and not before this long out there
   soon: 20, idle: 60,     // ticks between posts while fewer than two are connected: somebody has just come, nobody has
   fadeFrom: 6e3, fadeTo: 66e3,      // no posts: loudness stays, then goes down to nothing, and the pairs are taken apart
@@ -17,8 +17,8 @@ export const RULES = {
   unseen: 30e3,           // connected, but never was
   quiet: 600e3,           // no posts for so long: everybody is let go
   most: 40, waiting: 200, perAddress: 4,
-  burst: 80, perSecond: 1,          // messages from one browser
-  messageMost: 14000,
+  messageMost: 1000,
+  clipMost: 500, clips: 55, clipBurst: 60,          // a voice: bytes in a piece of 20 ms, pieces a second and at once
 };
 const random = (n) => [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const pair = (a, b) => a < b ? a + "|" + b : b + "|" + a;
@@ -33,8 +33,7 @@ export class Room {
     this.people = new Map();      // id -> { x, y, z, yaw, alive }
     this.sessions = new Map();    // id -> socket's record, let in
     this.waiting = new Set();     // and not yet
-    this.links = new Map();       // "a|b" -> { id, key, a, b, outside, shut, looked }: a pair whose browsers are connected
-    this.byId = new Map();        // the same by its id
+    this.links = new Map();       // "a|b" -> { id, raw, key, a, b, outside, shut, looked, toA, toB }: a pair; toA: a hears b
     this.era = this.eraBefore = null; this.seq = 0; this.postAt = now; this.posts = this.missed = 0;
   }
 
@@ -98,16 +97,15 @@ export class Room {
         if (d <= this.hear * RULES.drop) l.outside = 0;
         else if (now - (l.outside ||= now) >= RULES.hold) this.unlink(l);
       } else if (d <= this.hear * RULES.link) {
-        const q = { id: random(6), key: pair(a.id, b.id), a: a.id, b: b.id, outside: 0, near: d < this.hear, shut: false, looked: 0 };
-        this.links.set(q.key, q); this.byId.set(q.id, q);
-        a.send({ t: "peer", p: q.id, call: true }); b.send({ t: "peer", p: q.id, call: false });
+        const id = random(6), q = { id, raw: id.match(/../g).map((x) => parseInt(x, 16)), key: pair(a.id, b.id), a: a.id, b: b.id, outside: 0, near: d < this.hear, shut: false, looked: 0, toA: false, toB: false };
+        this.links.set(q.key, q);
       }
     }
     this.sound();
   }
 
   unlink(l) {
-    this.links.delete(l.key); this.byId.delete(l.id);
+    this.links.delete(l.key);
     for (const id of [l.a, l.b]) this.sessions.get(id)?.send({ t: "gone", p: l.id });
   }
 
@@ -116,10 +114,12 @@ export class Room {
     const out = new Map();
     for (const l of this.links.values()) {
       const a = this.people.get(l.a), b = this.people.get(l.b);
+      l.toA = l.toB = false;
       if (!a || !b) continue;
       for (const [me, from, to] of [[l.a, b, a], [l.b, a, b]]) {
         const h = hearing(to, from, l.shut, this.hear);
         if (!h) continue;
+        if (me === l.a) l.toA = true; else l.toB = true;
         if (fade < 1) h[0] = Math.round(h[0] * fade * 200) / 200;
         const q = out.get(me); if (q) q[l.id] = h; else out.set(me, { [l.id]: h });
       }
@@ -130,12 +130,28 @@ export class Room {
     }
   }
 
+  /** A piece of somebody's voice, to everybody who hears him now: 6 bytes for the pair's id, then what he sent, which is
+   * 1 at the start of a word, else 0, and 20 ms of Opus. */
+  voice(s, piece, now) {
+    if (s.over || !s.ready) return;
+    s.clips = Math.min(RULES.clipBurst, s.clips + (now - s.clipAt) / 1000 * RULES.clips); s.clipAt = now;
+    if (piece.length < 2 || piece.length > RULES.clipMost || piece[0] > 1) return this.end(s, "rules");
+    if (s.clips < 1) return;                                               // too many: the rest is lost
+    s.clips--;
+    for (const l of this.links.values()) {
+      const to = l.a === s.id && l.toB ? l.b : l.b === s.id && l.toA ? l.a : null;
+      if (!to) continue;
+      const out = new Uint8Array(6 + piece.length); out.set(l.raw); out.set(piece, 6);
+      this.sessions.get(to)?.play(out);
+    }
+  }
+
   // ---------------------------------------------------------------- browsers
-  /** `send` takes an object, `shut` ends the connection. Returns its record, or null when there is no room. */
-  open(address, send, shut, now) {
+  /** `send` takes an object, `play` a piece of a voice, `shut` ends the connection. Returns its record, or null when there is no room. */
+  open(address, send, shut, now, play = () => {}) {
     let same = 0; for (const s of this.waiting) if (s.address === address) same++;
     if (this.waiting.size >= RULES.waiting || same >= RULES.perAddress) return null;
-    const s = { id: null, address, send, shut, born: now, ready: false, seen: false, lostAt: 0, said: "{}", left: RULES.burst, at: now, asked: false, code: null, over: false };
+    const s = { id: null, address, send, play, shut, born: now, ready: false, seen: false, lostAt: 0, said: "{}", clips: RULES.clipBurst, clipAt: now, asked: false, code: null, over: false };
     this.waiting.add(s);
     return s;
   }
@@ -143,25 +159,16 @@ export class Room {
   /** A browser's message. Returns a pass if it shows one: the caller checks it and calls enter or end. */
   message(s, text, now) {
     if (s.over) return;
-    s.left = Math.min(RULES.burst, s.left + (now - s.at) / 1000 * RULES.perSecond) - 1; s.at = now;
-    if (typeof text !== "string" || text.length > RULES.messageMost || s.left < 0) return this.end(s, "rules");
+    if (s.id || typeof text !== "string" || text.length > RULES.messageMost) return this.end(s, "rules");
     let m; try { m = JSON.parse(text); } catch { return this.end(s, "rules"); }
     if (!m || typeof m !== "object") return this.end(s, "rules");
-    if (!s.id) {
-      if (s.asked) return;                                                 // one try
-      s.asked = true;
-      if (m.t === "back" && typeof m.pass === "string") return m.pass;
-      if (m.t !== "new") return this.end(s, "rules");
-      do s.code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e6).padStart(6, "0"); while (this.codes.has(s.code));
-      this.codes.set(s.code, { s, id: null, until: now + RULES.codeLife });
-      s.send({ t: "code", code: s.code });
-      return;
-    }
-    if (m.t !== "sig" || typeof m.p !== "string") return this.end(s, "rules");
-    const l = this.byId.get(m.p);
-    if (!l || (l.a !== s.id && l.b !== s.id)) return;                      // has just come apart, or was never his
-    const d = cleanSignal(m.d);
-    if (d) this.sessions.get(l.a === s.id ? l.b : l.a)?.send({ t: "sig", p: l.id, d });
+    if (s.asked) return;                                                   // one try
+    s.asked = true;
+    if (m.t === "back" && typeof m.pass === "string") return m.pass;
+    if (m.t !== "new") return this.end(s, "rules");
+    do s.code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e6).padStart(6, "0"); while (this.codes.has(s.code));
+    this.codes.set(s.code, { s, id: null, until: now + RULES.codeLife });
+    s.send({ t: "code", code: s.code });
   }
 
   /** Lets a socket in as that player. */

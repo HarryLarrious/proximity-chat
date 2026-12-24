@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { setting } from "./help.mjs";
 
 const HOURS = +(process.argv[2] ?? 24), PLAYERS = 12, t = setting(), browsers = new Map(), max = {};
-let messages = 0, bytes = 0, codes = 0, resumed = 0, joins = 0, unheard = 0;
+let messages = 0, bytes = 0, codes = 0, resumed = 0, joins = 0, unheard = 0, pieces = 0; const piece = new Uint8Array(80);
 const heads = {}, start = performance.now(), used = process.cpuUsage();
 t.all.push = () => 0;
 function join(id) {
@@ -12,8 +12,8 @@ function join(id) {
   connect(id, (s, b) => { t.room.message(s, '{"t":"new"}', t.now); assert.deepEqual(t.post({ c: [[b.code, id]] }).no, []); });
 }
 function connect(id, enter) {
-  const b = { peers: new Set(), hear: 0, open: true };
-  b.s = t.room.open(id, (m) => { messages++; bytes += 60; if (m.t === "code") b.code = m.code; if (m.t === "peer") b.peers.add(m.p); if (m.t === "gone") b.peers.delete(m.p); if (m.t === "hear") { b.hear = Object.keys(m.l).length; for (const k in m.l) if (!b.peers.has(k)) unheard++; } }, () => { b.open = false; }, t.now);
+  const b = { ids: new Set(), hear: 0, open: true };
+  b.s = t.room.open(id, (m) => { messages++; bytes += 60; if (m.t === "code") b.code = m.code; if (m.t === "hear") b.ids = new Set(Object.keys(m.l)); }, () => { b.open = false; }, t.now, (d) => { pieces++; if (!b.ids.has(Buffer.from(d.buffer, 0, 6).toString("hex"))) unheard++; });
   enter(b.s, b); browsers.set(id, b); assert.ok(b.open);
 }
 for (let i = 1; i <= PLAYERS; i++) join(String(i));
@@ -25,7 +25,8 @@ for (let k = 1; k <= total; k++) {
   const { ask, every } = silent ? { ask: [], every: 1 } : t.post(); assert.equal(every, 1);
   if (ask.length) t.post({ w: [...ask, Math.random() < .3 ? 1 : 0] }), t.room.posts--;
   if (k % 20 === 0) t.room.tick(t.now);
-  if (silent && k === total / 4 + 1200) assert.ok([...browsers.values()].some((b) => b.peers.size), "a minute without the plot: still talking");
+  for (const id of [k >> 7, (k >> 8) + 5, (k >> 9) + 8]) { const b = browsers.get(String(1 + id % PLAYERS)); if (b.open) t.room.voice(b.s, piece, t.now); }        // three talk at a time
+  if (silent && k === total / 4 + 1200) assert.ok([...browsers.values()].some((b) => b.ids.size), "a minute without the plot: still talking");
   if (silent && k === total / 4 + 1700) assert.equal(t.room.sessions.size, PLAYERS);          // then silent, but still there
   if (k % 6000 === 0) { const id = String(1 + Math.random() * PLAYERS | 0); delete t.at[id]; for (let i = 0; i < 80; i++) { t.now += 50; t.post(); if (i % 20 === 0) t.room.tick(t.now); } assert.ok(!browsers.get(id).open, "who left is let go"); join(id); for (let i = 0; i < 3; i++) { codes++; const s = t.room.open("n" + i, () => {}, () => {}, t.now); t.room.message(s, '{"t":"new"}', t.now); t.post({ c: [["wrong" + i, String(100 + i)]] }); } }
   if (k === total / 2) { const old = t.room; t.room = setting({ now: t.now }).room; t.room.hooks.ready = (s) => t.room.admit(s, t.now); t.room.posts = old.posts; for (const id of browsers.keys()) connect(id, (s) => { resumed++; t.room.enter(s, id, t.now); }); }
@@ -33,8 +34,8 @@ for (let k = 1; k <= total; k++) {
   if (k % (total / 8) === 0) { globalThis.gc?.(); mem.push(+(process.memoryUsage().heapUsed / 1e6).toFixed(1)); }
 }
 const cpu = process.cpuUsage(used), s = (cpu.user + cpu.system) / 1e6;
-assert.equal(t.room.sessions.size, PLAYERS); assert.ok(max.codes < 40 && max.pairs <= 66 && t.room.byId.size === t.room.links.size); assert.equal(unheard, 0); assert.equal(resumed, PLAYERS);
+assert.equal(t.room.sessions.size, PLAYERS); assert.ok(max.codes < 40 && max.pairs <= 66); assert.equal(unheard, 0); assert.ok(pieces > total); assert.equal(resumed, PLAYERS);
 if (globalThis.gc) assert.ok(mem.at(-1) - mem[1] < 5, "memory grows: " + mem);
-console.log(`${HOURS} hours: ${t.room.posts} posts, ${messages} messages to browsers (${(messages / HOURS / 3600 / PLAYERS).toFixed(1)} a second each), ${joins} joins, ${codes} codes made, at most at once: ${JSON.stringify(max)}
+console.log(`${HOURS} hours: ${t.room.posts} posts, ${pieces} pieces of voices and ${messages} messages to browsers (${(messages / HOURS / 3600 / PLAYERS).toFixed(1)} a second each), ${joins} joins, ${codes} codes made, at most at once: ${JSON.stringify(max)}
 heap in MB, eight times over the day: ${mem.join(" ")}
 ${s.toFixed(0)} s of processor time for it, ${(s / HOURS / 36).toFixed(2)}% of one processor (without network)`);

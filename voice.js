@@ -8,12 +8,11 @@ const WHY = {
   rules: "Disconnected. Press Connect to try again.",
   plot: "Disconnected: the game stopped answering.",
   full: "Voice chat is full. Try again later.",
-  turn: "Voice chat is not available right now. Try again later.",
 };
 
 const connect = document.getElementById("connect"), mute = document.getElementById("mute"), line = document.getElementById("status");
 const say = (text) => { line.textContent = text; };
-let call = null;                                             // the call going on: { socket, mic, sound, ice, peers }
+let call = null;                                             // the call going on: { socket, mic, sound, coder, peers }
 if (window.top !== window) { connect.disabled = true; say("Open this page by itself."); }
 
 connect.onclick = () => call ? stop("Disconnected.") : start();
@@ -23,30 +22,67 @@ mute.onclick = () => {
   mute.textContent = track.enabled ? "Mute" : "Unmute";
 };
 
+const OPUS = (rate) => ({ codec: "opus", sampleRate: rate, numberOfChannels: 1, bitrate: 32000, opus: { frameDuration: 20000, application: "voip", signal: "voice" } });
+
 async function start() {
-  const c = call = { peers: new Map(), last: 0, pass: "", tries: 0 };
+  const c = call = { peers: new Map(), last: 0, pass: "", tries: 0, in: false };
   connect.textContent = "Disconnect";
+  try { c.sound = new AudioContext({ latencyHint: "interactive", sampleRate: 48000 }); } catch { c.sound = new AudioContext({ latencyHint: "interactive" }); }       // now, while the click counts
+  const can = window.AudioEncoder && window.AudioDecoder && c.sound.audioWorklet && (await AudioEncoder.isConfigSupported(OPUS(48000)).catch(() => ({}))).supported;
+  if (call !== c) return;
+  if (!can) return stop("This browser is too old for it. Use a current Chrome, Edge or Firefox.");
   say("Waiting for the microphone.");
-  c.sound = new AudioContext({ latencyHint: "interactive" });       // now, while the click counts
   try {
     c.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   } catch {
     return call === c && stop("The browser did not allow the microphone.");
   }
   if (call !== c) return c.mic.getTracks().forEach((t) => t.stop());
+  try { await listen(c); } catch { return call === c && stop("The microphone could not be used."); }
+  if (call !== c) return;
   say("Connecting.");
   open(c);
 }
 
+// ---- one's own voice
+/** From the microphone to the relay, in pieces of 20 ms: 1 at the start of a word, else 0, and the sound as Opus. In silence nothing is sent. */
+async function listen(c) {
+  let from;
+  try { from = c.sound.createMediaStreamSource(c.mic); } catch {          // Firefox: only at the microphone's own rate
+    c.sound.close(); c.sound = new AudioContext({ latencyHint: "interactive" }); from = c.sound.createMediaStreamSource(c.mic);
+  }
+  c.sound.resume();
+  await c.sound.audioWorklet.addModule("mic.js");
+  if (call !== c) return;
+  const rate = c.sound.sampleRate, tap = new AudioWorkletNode(c.sound, "mic", { channelCount: 1, channelCountMode: "explicit" });
+  let first = 0, at = 0, open = 0; const before = [];                     // the last pieces of silence: a word starts before it is loud
+  c.coder = new AudioEncoder({
+    output: (q) => { const d = new Uint8Array(1 + q.byteLength); d[0] = first; first = 0; q.copyTo(d.subarray(1)); if (ready(c)) c.socket.send(d); },
+    error: () => call === c && stop("The browser could not go on. Press Connect to try again."),
+  });
+  c.coder.configure(OPUS(rate));
+  const code = (piece) => { const d = new AudioData({ format: "f32-planar", sampleRate: rate, numberOfFrames: piece.length, numberOfChannels: 1, timestamp: at, data: piece }); at += 20000; c.coder.encode(d); d.close(); };
+  tap.port.onmessage = ({ data }) => {
+    if (call !== c || c.coder.state !== "configured") return;
+    if (Math.sqrt(data.reduce((a, x) => a + x * x, 0) / data.length) > .002) { if (!open) first = 1; open = 20; } else if (open) open--;
+    if (!open || !ready(c)) { before.push(data); if (before.length > 3) before.shift(); return; }
+    while (before.length) code(before.shift());
+    code(data);
+  };
+  from.connect(tap).connect(c.sound.destination);                         // (it gives out silence, but is only run when it leads somewhere)
+}
+const ready = (c) => c.in && c.socket.readyState === 1 && c.socket.bufferedAmount < 16000;       // a slow line: rather leave some out than be late
+
 function open(c) {
   const socket = c.socket = new WebSocket(`wss://${RELAY}/voice`);
+  socket.binaryType = "arraybuffer";
   socket.onopen = () => { socket.send(JSON.stringify(c.pass ? { t: "back", pass: c.pass } : { t: "new" })); };
-  socket.onmessage = (e) => call === c && c.socket === socket && hear(c, JSON.parse(e.data));
+  socket.onmessage = (e) => call === c && c.socket === socket && (typeof e.data === "string" ? hear(c, JSON.parse(e.data)) : voice(c, new Uint8Array(e.data)));
   socket.onclose = () => {
     if (call !== c || c.socket !== socket) return;
     if (!c.pass) return stop("Could not connect. Voice chat may be off right now.");
-    // voices do not go through the relay: they stay, and grow quiet over a minute if it does not come back
-    if (!c.tries++) { c.lost = Date.now(); say("Connection lost, trying again."); for (const p of c.peers.values()) fade(c, p, 60); }
+    c.in = false;
+    if (!c.tries++) { c.lost = Date.now(); say("Connection lost, trying again."); for (const id of [...c.peers.keys()]) drop(c, id); }
     if (Date.now() - c.lost > 600e3) return stop("Voice chat is off right now. Try again later.");
     setTimeout(() => call === c && open(c), Math.min(30e3, 1000 * 2 ** c.tries) * (.7 + Math.random() * .6));
   };
@@ -57,6 +93,7 @@ function stop(why) {
   if (c.socket) { c.socket.onclose = null; c.socket.close(); }
   for (const id of [...c.peers.keys()]) drop(c, id);
   c.mic?.getTracks().forEach((t) => t.stop());
+  if (c.coder?.state === "configured") c.coder.close();
   c.sound.close();
   connect.textContent = "Connect"; mute.hidden = true; mute.textContent = "Mute";
   say(why);
@@ -65,68 +102,56 @@ function stop(why) {
 function hear(c, m) {
   if (m.t === "bye") return stop(WHY[m.why] ?? WHY.rules);
   if (m.t === "code") say(`Now type this in the game:  @voice ${m.code}`);           // whoever does is who this browser belongs to
-  if (m.t === "ice") {
-    if (m.first) {
-      for (const id of [...c.peers.keys()]) drop(c, id);
-      mute.hidden = false; say("Connected. Players near you in the game hear you.");
-    }
-    c.ice = m.ice; c.pass = m.pass; c.tries = 0;
-    for (const p of c.peers.values()) { p.pc.setConfiguration(setup(c)); if (p.call) p.pc.restartIce(); }
+  if (m.t === "in") {
+    c.pass = m.pass; c.tries = 0;
+    if (m.first) { c.in = true; mute.hidden = false; say("Connected. Players near you in the game hear you."); }
   }
-  if (m.t === "peer") meet(c, m.p, m.call);
   if (m.t === "gone") drop(c, m.p);
-  if (m.t === "sig") signal(c, c.peers.get(m.p), m.d);
   if (m.t === "hear") {
     // glide over about as long as the next message takes to come: no steps, no clicks
     const now = c.sound.currentTime, glide = Math.min(.18, Math.max(.05, (now - c.last) * .7));
     c.last = now;
+    for (const id in m.l) if (!c.peers.has(id)) meet(c, id);
     for (const [id, p] of c.peers) place(p, m.l[id], now, glide);
   }
 }
 
 // ---- one other player
-const setup = (c) => ({ iceServers: c.ice, iceTransportPolicy: "relay", bundlePolicy: "max-bundle" });       // relay: never shows an address
-
-function meet(c, id, calls) {
-  const pc = new RTCPeerConnection(setup(c)), send = (d) => c.socket.readyState === 1 && c.socket.send(JSON.stringify({ t: "sig", p: id, d }));
-  const p = { pc, call: calls, send, turn: Promise.resolve(), tries: 0 };
+function meet(c, id) {
+  const p = { next: 0, wait: .06, id };
   c.peers.set(id, p);
   p.low = new BiquadFilterNode(c.sound, { type: "lowpass", frequency: 16000, Q: .5 });
   p.gain = new GainNode(c.sound, { gain: 0 });
   p.pan = new StereoPannerNode(c.sound);
   p.low.connect(p.gain).connect(p.pan).connect(c.sound.destination);
-  pc.ontrack = (e) => {
-    if (p.from) return;
-    const stream = new MediaStream([e.track]);
-    p.pull = new Audio(); p.pull.muted = true; p.pull.srcObject = stream; p.pull.play().catch(() => {});        // Chrome decodes only what an element plays
-    p.from = c.sound.createMediaStreamSource(stream); p.from.connect(p.low);
-  };
-  pc.onconnectionstatechange = () => { if (pc.connectionState === "failed" && p.call && p.tries++ < 5) pc.restartIce(); };
-  if (calls) pc.onnegotiationneeded = async () => { try { send(await whole(pc, pc.createOffer())); } catch {} };
-  pc.addTrack(c.mic.getAudioTracks()[0], c.mic);
 }
 
-/** Speech: 32 kbit/s, and next to nothing sent in silence. */
-const tuned = (d) => ({ type: d.type, sdp: d.sdp.replace(/(a=fmtp:\d+ [^\r\n]*useinbandfec=1)/, "$1;usedtx=1;maxaveragebitrate=32000") });
-
-/** An offer or answer with its ways through TURN in it: one message instead of ten. Waits for all of them, or half a second from the first. */
-async function whole(pc, made) {
-  let first;
-  const found = new Promise((done) => {
-    pc.onicecandidate = (e) => { if (!e.candidate) done(); else first ??= setTimeout(done, 500); };
-    setTimeout(done, 5000);
-  });
-  await pc.setLocalDescription(tuned(await made));
-  if (pc.iceGatheringState !== "complete") await found;
-  return { type: pc.localDescription.type, sdp: pc.localDescription.sdp };
+/** A piece of somebody's voice: 6 bytes say whose, 1 or 0 whether a word starts, the rest is Opus. */
+function voice(c, d) {
+  const p = c.peers.get([...d.subarray(0, 6)].map((x) => x.toString(16).padStart(2, "0")).join(""));
+  if (!p) return;
+  if (p.coder?.state !== "configured") {
+    p.coder = new AudioDecoder({ output: (q) => play(c, p, q), error: () => {} });        // after nonsense from the other side: a new one
+    p.coder.configure({ codec: "opus", sampleRate: 48000, numberOfChannels: 1 });
+    p.starts = []; p.n = 0;
+  }
+  p.starts.push(d[6]);
+  p.coder.decode(new EncodedAudioChunk({ type: "key", timestamp: 20000 * p.n++, data: d.subarray(7) }));
 }
 
-function signal(c, p, d) {
-  if (!p || d.type === (p.call ? "offer" : "answer")) return;          // only the one told to calls
-  p.turn = p.turn.then(async () => {                                    // one after another
-    await p.pc.setRemoteDescription(d);
-    if (d.type === "offer") p.send(await whole(p.pc, p.pc.createAnswer()));
-  }).catch(() => {});
+/** Puts it right behind the one before. What starts a word waits a little, so that later pieces may be late: longer after it has run dry, then less again. */
+function play(c, p, q) {
+  const starts = p.starts.shift(), n = q.numberOfFrames, rate = q.sampleRate, b = c.sound.createBuffer(1, n, rate), x = b.getChannelData(0);
+  q.copyTo(x, { planeIndex: 0, format: "f32-planar" }); q.close();
+  if (call !== c || c.peers.get(p.id) !== p) return;
+  const now = c.sound.currentTime;
+  if (p.next < now + .005) {
+    p.wait = starts ? Math.max(.06, p.wait - .02) : Math.min(.3, p.wait + .04);
+    p.next = now + p.wait;
+    for (let i = 0; i < 240 && i < n; i++) x[i] *= i / 240;                 // no click
+  } else if (p.next - now > p.wait + .2) return;                            // piled up: rather leave some out than stay late
+  const s = c.sound.createBufferSource(); s.buffer = b; s.connect(p.low); s.start(p.next);
+  p.next += n / rate;
 }
 
 /** h: loudness, side, muffling; nothing: not in earshot. */
@@ -138,14 +163,11 @@ function place(p, h, now, glide) {
   to(p.low.frequency, 16000 * Math.pow(500 / 16000, h[2]));
 }
 
-/** To nothing over so many seconds. */
-function fade(c, p, seconds) { p.gain.gain.cancelScheduledValues(c.sound.currentTime); p.gain.gain.setTargetAtTime(0, c.sound.currentTime + 3, seconds / 4); }
-
 function drop(c, id) {
   const p = c.peers.get(id);
   if (!p) return;
   c.peers.delete(id);
-  p.pc.onconnectionstatechange = null; p.pc.close();
-  if (p.pull) p.pull.srcObject = null;
-  p.from?.disconnect(); p.pan.disconnect();
+  if (p.coder?.state === "configured") p.coder.close();
+  p.gain.gain.cancelScheduledValues(0); p.gain.gain.setTargetAtTime(0, c.sound.currentTime, .02);
+  setTimeout(() => p.pan.disconnect(), 200);
 }

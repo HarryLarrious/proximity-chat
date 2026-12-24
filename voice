@@ -11,7 +11,7 @@ import { settings } from "./settings.mjs";
 const at = (p) => fileURLToPath(new URL(p, import.meta.url));
 const SECRETS = at("secrets.json"), OWN = at("tunnel.json"), RUN = at("run/"), PID = RUN + "pid", STATE = RUN + "state.json", LOG = RUN + "log.txt";
 const HELP = `./voice setup     make secrets.json (once)
-./voice keys      asks for the keys from Cloudflare and puts them into it; again to change one
+./voice keys      only without tunnel.json: asks for the token of a tunnel made in the dashboard
 ./voice start     start the relay and the tunnel, in the background
 ./voice stop      stop both
 ./voice status    what is going on
@@ -30,7 +30,7 @@ function secrets(quick) {
   if (!existsSync(SECRETS)) fail("There is no secrets.json yet: ./voice setup");
   if (statSync(SECRETS).mode & 0o077) fail("Others on this computer can read secrets.json: chmod 600 secrets.json");
   const s = JSON.parse(readFileSync(SECRETS, "utf8"));
-  for (const [k, what] of [["plotSecret", "./voice setup makes it"], ["turnKeyId", "Cloudflare dashboard: Realtime, TURN"], ["turnKeyToken", "the same place"], ...(quick || existsSync(OWN) ? [] : [["tunnelToken", "Cloudflare dashboard: Networking, Tunnels"]])]) {
+  for (const [k, what] of [["plotSecret", "./voice setup makes it"], ...(quick || existsSync(OWN) ? [] : [["tunnelToken", "Cloudflare dashboard: Networking, Tunnels"]])]) {
     if (typeof s[k] !== "string" || !/^[\w+/=.-]{16,}$/.test(s[k])) fail(`secrets.json: ${k} is missing (${what})`);
   }
   return s;
@@ -39,9 +39,9 @@ function secrets(quick) {
 function setup() {
   if (existsSync(SECRETS)) return console.log("secrets.json is there already; nothing changed.");
   const plotSecret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
-  writeFileSync(SECRETS, JSON.stringify({ plotSecret, turnKeyId: "", turnKeyToken: "", tunnelToken: "" }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+  writeFileSync(SECRETS, JSON.stringify({ plotSecret, tunnelToken: "" }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
   chmodSync(SECRETS, 0o600);
-  console.log("Made secrets.json, which git ignores and only you can read. Next: ./voice keys");
+  console.log("Made secrets.json, which git ignores and only you can read.");
 }
 
 /** Asks for the keys without showing them, so that they get into no command, history or log. Enter keeps what is there. */
@@ -49,11 +49,11 @@ async function keys() {
   if (!existsSync(SECRETS)) setup();
   if (!process.stdin.isTTY) fail("./voice keys has to be run in a terminal.");
   const s = JSON.parse(readFileSync(SECRETS, "utf8")), hidden = new Writable({ write: (d, e, done) => done() });
-  for (const [k, what] of [["turnKeyId", "TURN key: Token ID"], ["turnKeyToken", "TURN key: API token"], ...(existsSync(OWN) ? [] : [["tunnelToken", "Tunnel: token, or the whole command that has it"]])]) {
+  for (const [k, what] of existsSync(OWN) ? [] : [["tunnelToken", "Tunnel: token, or the whole command that has it"]]) {
     process.stdout.write(`${what}${s[k] ? " (Enter keeps the one there)" : ""}: `);
     const ask = createInterface({ input: process.stdin, output: hidden, terminal: true });
     ask.on("SIGINT", () => { console.log("\nStopped; nothing changed."); process.exit(1); });
-    const got = pick(k, await ask.question("")); ask.close();
+    const got = pick(await ask.question("")); ask.close();
     if (got) s[k] = got;
     console.log(got ? "ok" : s[k] ? "kept" : "that does not look right, left empty");
   }
@@ -61,10 +61,8 @@ async function keys() {
   console.log("Saved. Only you can read it. If the relay is running: ./voice stop, then start.");
 }
 /** The key in what was pasted, or "". */
-export function pick(k, text) {
-  const t = text.trim();
-  if (k === "tunnelToken") return /eyJ[\w+/=-]{40,}/.exec(t)?.[0] ?? "";
-  return /^[0-9a-f]{32,128}$/i.test(t) ? t : "";
+export function pick(text) {
+  return /eyJ[\w+/=-]{40,}/.exec(text)?.[0] ?? "";
 }
 
 /** tunnel.json: the tunnel made by `cloudflared tunnel create`, in place of a token. Only the relay is reached through it.
@@ -103,7 +101,7 @@ async function run(quick) {
   mkdirSync(RUN, { recursive: true });
   const say = (text) => console.log(new Date().toLocaleTimeString("en-GB"), text);
   try { setPriority(5); } catch {}                                         // the game comes first
-  const server = await serve({ port: s.port, hear: s.hear, page: new URL(s.page).origin, secrets: { plot: key.plotSecret, turnId: key.turnKeyId, turnToken: key.turnKeyToken } })
+  const server = await serve({ port: s.port, hear: s.hear, page: new URL(s.page).origin, secret: key.plotSecret })
     .catch((e) => fail(e.code === "EADDRINUSE" ? `Port ${s.port} is taken: is it running already? ./voice status` : e.message));
   writeFileSync(PID, String(process.pid));
   say(`relay: listening on 127.0.0.1:${s.port}, for this computer only`);

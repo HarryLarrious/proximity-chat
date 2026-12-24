@@ -1,8 +1,7 @@
-// Writes settings.json into the places that need it: the page, the Worker, and the plot's src/voice.tc, which is in another
+// Writes settings.json into the places that need it: the page and the plot's src/voice.tc, which is in another
 // repository, tc-m4a1, looked for next to this one (or where PLOT says). Run it after a change there.
 //   relay   host at which browsers and the plot reach the relay: a subdomain given to the tunnel, such as
-//           "voice.example.com". For the Worker in cloudflare/: "m4-voice.<your subdomain>.workers.dev", or
-//           again a host on a domain of the account (wrangler then makes the DNS record). Players can see it in their
+//           "voice.example.com". Players can see it in their
 //           browser's network traffic, and it is in this public repository.
 //   page    where GitHub Pages serves the page. Browsers from any other origin are refused.
 //   hear    blocks at which a voice has faded to nothing.
@@ -12,7 +11,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const NAME = "m4-voice";
 const at = (p) => p.startsWith("/") ? p : fileURLToPath(new URL(p, import.meta.url));
 export const PLOT = process.env.PLOT ?? at("../tc-m4a1");
 
@@ -26,19 +24,6 @@ export function settings() {
   return s;
 }
 
-export function wrangler(s) {
-  const dev = s.relay.endsWith(".workers.dev");
-  return {
-    name: NAME, main: "worker.js", compatibility_date: "2026-12-01",
-    workers_dev: dev, preview_urls: false,
-    ...(dev ? {} : { routes: [{ pattern: s.relay, custom_domain: true }] }),
-    durable_objects: { bindings: [{ name: "ROOM", class_name: "VoiceRoom" }] },
-    migrations: [{ tag: "v1", new_sqlite_classes: ["VoiceRoom"] }],
-    vars: { PAGE_ORIGIN: new URL(s.page).origin, HEAR: String(s.hear) },
-    observability: { enabled: false }, send_metrics: false,
-  };
-}
-
 export function files(s) {
   const change = (path, ...lines) => {
     let text = readFileSync(at(path), "utf8");
@@ -49,7 +34,6 @@ export function files(s) {
     return [at(path), text];
   };
   return [
-    [at("cloudflare/wrangler.json"), JSON.stringify(wrangler(s), null, 2) + "\n"],
     change("voice.js", [/^const RELAY = .*$/m, `const RELAY = "${s.relay}";        // from settings.json`]),
     ...(existsSync(PLOT + "/src/voice.tc") ? [change(PLOT + "/src/voice.tc",
       [/^    global voiceUrl = .*$/m, `    global voiceUrl = "https://${s.relay}/plot";`],

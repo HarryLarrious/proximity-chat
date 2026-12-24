@@ -9,8 +9,9 @@ export function setting(options = {}) {
   t.post = (more = {}) => t.room.plot({ e: t.era, n: ++t.n, p: Object.entries(t.at).map(([id, q]) => [id, ...q]), c: [], w: [], ...more }, t.now);
   t.pass = (ms) => { for (let i = 0; i < ms; i += 50) { t.now += 50; t.post(); if (t.now % 1000 === 0) t.room.tick(t.now); } };
   t.browser = (address = "x") => {
-    const b = { got: [], open: true };
-    b.s = t.room.open(address, (m) => { b.got.push(m); t.all.push(m); }, () => { b.open = false; }, t.now);
+    const b = { got: [], played: [], open: true };
+    b.s = t.room.open(address, (m) => { b.got.push(m); t.all.push(m); }, () => { b.open = false; }, t.now, (d) => b.played.push(d));
+    b.talk = (d = [0, 1, 2, 3]) => t.room.voice(b.s, Uint8Array.from(d), t.now);
     b.say = (m) => t.room.message(b.s, typeof m === "string" ? m : JSON.stringify(m), t.now);
     b.last = (k) => b.got.filter((m) => m.t === k).at(-1);
     b.hears = () => Object.values(b.last("hear")?.l ?? {});
@@ -23,7 +24,3 @@ export function setting(options = {}) {
   };
   return t;
 }
-
-export const sdp = (candidates = [], more = []) => ["v=0", "o=someone 46117317 2 IN IP4 203.0.113.9", "s=my pc", "t=0 0", "a=group:BUNDLE 0", "m=audio 50000 UDP/TLS/RTP/SAVPF 111 63", "c=IN IP4 203.0.113.9",
-  "a=rtcp:9 IN IP4 203.0.113.9", ...candidates.map((c) => "a=" + c), "a=ice-ufrag:abcd", "a=ice-pwd:abcdefghijklmnopqrstuvwx", "a=fingerprint:sha-256 AA:BB", "a=setup:actpass", "a=mid:0", "a=sendrecv", "a=rtcp-mux", "a=rtpmap:111 opus/48000/2", ...more].join("\r\n") + "\r\n";
-export const RELAYED = "candidate:1 1 udp 41885695 198.51.100.7 55555 typ relay raddr 203.0.113.9 rport 40000 generation 0 ufrag abcd network-cost 999";
