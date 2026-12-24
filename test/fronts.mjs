@@ -50,13 +50,14 @@ test("the Node process", async () => {
     await assert.rejects(new Promise((ok, no) => net.connect(s.port, q.address, ok).on("error", no)), /ECONNREFUSED/);
   }
   const from = (ip) => fetch(base + "/plot", { method: "POST", body: "{}", headers: { "cf-connecting-ip": ip, "x-forwarded-for": String(Math.random()) } }).then((r) => r.status);
+  const l = await fetch(base + "/who"); assert.equal(l.status, 200); assert.equal(l.headers.get("access-control-allow-origin"), PAGE); assert.deepEqual(await l.json(), []); assert.equal((await fetch(base + "/who", { method: "POST" })).status, 404);
   const many = await Promise.all(Array.from({ length: 150 }, () => from("198.51.100.1"))); assert.ok(many.includes(429)); assert.equal(await from("198.51.100.2"), 401);
   s.close();
 });
 
 test("the page", () => {
   const page = readFileSync(HERE + "voice.js", "utf8"), frame = readFileSync(HERE + "index.html", "utf8");
-  assert.ok(!/RTCPeerConnection|localhost|127\.0|debug|location\.search/.test(page)); assert.match(page, /wss:\/\/\$\{RELAY\}/); assert.match(frame, /default-src 'none'; script-src 'self'; connect-src wss:/);
+  assert.ok(!/RTCPeerConnection|localhost|127\.0|debug|location\.search/.test(page)); assert.match(page, /wss:\/\/\$\{RELAY\}/); assert.match(frame, /default-src 'none'; script-src 'self'; connect-src wss: https:; img-src https:\/\/textures\.minecraft\.net;/); assert.ok(!/innerHTML/.test(page));
 });
 
 test("./voice: one command for the relay and the tunnel", { timeout: 60e3 }, async () => {

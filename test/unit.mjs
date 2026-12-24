@@ -147,7 +147,7 @@ test("no browser is ever told a place, a player's number, a distance or how many
   t.at[ids[3]] = [9e3, 64, 0, 0, 20]; const far = t.join("555555555555", 9e3 + 200); t.pass(500); assert.deepEqual(far.got.map((m) => m.t), ["code"]);       // alone: not a word about the others
 });
 
-test("the relay round it: secret, passes, and a restart", async () => {
+test("the relay round it: secret, passes, the list, and a restart", async (q) => {
   let now = 1e12; const make = () => new Relay({ hear: 48, page: "https://a.b", secret: SECRET, clock: () => now });
   const settle = () => new Promise((r) => setTimeout(r, 20));
   let r = make(), n = 0, all = {}; const post = (more) => r.post(JSON.stringify({ k: SECRET, e: "1", n: ++n, p: Object.entries(all).map(([i, x]) => [i, x, 64, 0, 0, 20]), ...more }));
@@ -159,6 +159,16 @@ test("the relay round it: secret, passes, and a restart", async () => {
   const a = open(), b = open(), show = async (x) => { await x.c.message(JSON.stringify({ t: "new" })); return x.last("code").code; }; await post({ c: [[await show(a), "1"], [await show(b), "2"]] }); await settle(); await post();
   assert.ok(a.last("in").first && a.last("hear")); a.c.voice(Uint8Array.of(1, 2)); assert.equal(b.played.length, 1);
   now += 3601e3; await post(); r.second(); await settle(); assert.equal(a.last("in").first, false); assert.equal(a.got.filter((m) => m.t === "in").length, 2);
+  // the list: asked for once each, names and skins from Mojang
+  const A = "11111111-1111-4111-8111-111111111111", B = "22222222-2222-4222-8222-222222222222"; let asked = [], down = false;
+  q.mock.method(globalThis, "fetch", async (u) => { asked.push(u); if (down) throw new Error("down"); const one = u.endsWith(A.replaceAll("-", "")); return new Response(JSON.stringify({ name: one ? "Zed_1" : "abc", properties: [{ name: "textures", value: btoa(JSON.stringify({ textures: { SKIN: { url: one ? "http://textures.minecraft.net/texture/" + "a".repeat(64) : "https://evil.example/x.png" } } })) }] })); });
+  assert.deepEqual((await post())[1].who.sort(), ["1", "2"]); assert.deepEqual(r.who(), [{ name: "", skin: "" }, { name: "", skin: "" }]);
+  await post({ i: [["1", "nonsense"], ["9", A], "x", ["1", A]] }); await settle(); assert.deepEqual((await post())[1].who, ["2"]);
+  assert.deepEqual(r.who(), [{ name: "", skin: "" }, { name: "Zed_1", skin: "https://textures.minecraft.net/texture/" + "a".repeat(64) }]);
+  await post({ i: [["2", B], ["1", B]] }); await settle(); assert.deepEqual(r.who().map((x) => [x.name, x.skin]), [["abc", ""], ["Zed_1", "https://textures.minecraft.net/texture/" + "a".repeat(64)]]);
+  assert.deepEqual((await post())[1].who, []); r.second(); r.second(); await settle(); assert.equal(asked.length, 2); assert.ok(asked.every((u) => u.startsWith("https://sessionserver.mojang.com/")));
+  down = true; now += 601e3; await post(); r.second(); r.second(); await settle(); assert.equal(asked.length, 4); assert.equal(r.who().length, 2);        // Mojang is away: what is known stays
+  assert.ok(!a.got.concat(b.got).some((m) => JSON.stringify(m).includes("Zed")));
   // the relay is started anew and has forgotten everybody
   const pass = a.last("in").pass; r = make(); n = 0;
   const back = async (p) => { const x = open(); await x.c.message(JSON.stringify({ t: "back", pass: p })); await settle(); return x; };

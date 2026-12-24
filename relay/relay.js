@@ -5,6 +5,8 @@ import { Room } from "./room.js";
 export const POST_MOST = 16384;
 const PASS = 24 * 3600e3;                            // how long a browser whose connection broke may come back
 const RENEW = 3600e3;                                // how often it gets a new pass for that
+const PROFILES = "https://sessionserver.mojang.com/session/minecraft/profile/", FRESH = 600e3, AGAIN = 60e3;     // names and skins: how long one is good, when to try again
+const SKIN = /^https?:(\/\/textures\.minecraft\.net\/texture\/[0-9a-f]{20,80})$/;
 const PER_SECOND = 40, BURST = 80;                   // requests from one address; the plot makes 20 a second
 
 const enc = new TextEncoder();
@@ -20,9 +22,10 @@ export const HEADERS = { "content-type": "application/json", "cache-control": "n
 
 export class Relay {
   /** secret: the plot's; page: the page's origin. */
-  constructor({ hear, page, secret, clock = Date.now }) {
-    Object.assign(this, { page, secret, clock });
-    this.room = new Room({ hear, now: clock(), hooks: { ready: (s) => this.letIn(s) } });
+  constructor({ hear, page, secret, profiles = PROFILES, clock = Date.now }) {
+    Object.assign(this, { page, secret, profiles, clock });
+    this.faces = new Map();                          // uuid -> { name, skin, at, tried }
+    this.room = new Room({ hear, now: clock(), hooks: { ready: (s) => this.letIn(s), known: (s) => this.look(s.uuid) } });
     this.seen = new Map();                           // address -> [requests left, since]: only while it is asking
   }
 
@@ -67,7 +70,29 @@ export class Relay {
     const now = this.clock();
     this.room.tick(now);
     for (const s of this.room.sessions.values()) if (s.renewAt && now > s.renewAt) { s.renewAt = 0; this.letIn(s); }
+    const here = new Set(); for (const s of this.room.sessions.values()) if (s.uuid) { here.add(s.uuid); this.look(s.uuid); }
+    for (const k of this.faces.keys()) if (!here.has(k) && now - this.faces.get(k).tried > FRESH) this.faces.delete(k);
     for (const [k, q] of this.seen) if (now - q[1] > 10e3) this.seen.delete(k);
+  }
+
+  /** Asks Mojang for somebody's name and skin, unless that is known and fresh, or has just been tried. */
+  async look(uuid) {
+    const now = this.clock(), q = this.faces.get(uuid) ?? { name: "", skin: "", at: -Infinity, tried: -Infinity };
+    if (now - q.at < FRESH || now - q.tried < AGAIN) return;
+    q.tried = now; this.faces.set(uuid, q);
+    try {
+      const r = await fetch(this.profiles + uuid.replaceAll("-", ""), { signal: AbortSignal.timeout(8000) });
+      if (r.status !== 200) return;
+      const a = await r.json(), t = a.properties?.find((x) => x.name === "textures"), skin = t && JSON.parse(atob(t.value)).textures?.SKIN?.url;
+      if (!/^\w{1,16}$/.test(a.name)) return;
+      q.name = a.name; q.skin = SKIN.exec(skin ?? "")?.[1] ?? ""; q.at = now;
+    } catch {}
+  }
+
+  /** For anybody who opens the page: name and skin of all who are connected, in the order of the alphabet; empty for who is not known yet. */
+  who() {
+    const all = []; for (const s of this.room.sessions.values()) if (s.ready) { const q = this.faces.get(s.uuid); all.push({ name: q?.name ?? "", skin: q?.skin ? "https:" + q.skin : "" }); }
+    return all.sort((a, b) => a.name.localeCompare(b.name, "en"));
   }
 
   // A pass brings back a browser whose connection broke, also when the relay was started anew meanwhile and has forgotten

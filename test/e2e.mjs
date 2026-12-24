@@ -54,10 +54,12 @@ async function main() {
   for (let i = 0; i < 3; i++) wav(`${TMP}/${i}.wav`, TONES[i]);
   let base; const pages = createServer((q, r) => {
     const f = { "/voice/": ["index.html", "text/html"], "/voice/voice.js": ["voice.js", "text/javascript"], "/voice/mic.js": ["mic.js", "text/javascript"] }[q.url]; if (!f) { r.writeHead(404); return r.end(); }
-    r.writeHead(200, { "content-type": f[1] }); r.end(readFileSync(ROOT + f[0], "utf8").replace("wss://${RELAY}", `ws://127.0.0.1:${relay.port}`).replace("connect-src wss:", "connect-src ws:"));
+    r.writeHead(200, { "content-type": f[1] }); r.end(readFileSync(ROOT + f[0], "utf8").replace("wss://${RELAY}", `ws://127.0.0.1:${relay.port}`).replace("https://${RELAY}", `http://127.0.0.1:${relay.port}`).replace("connect-src wss: https:", "connect-src ws: http:"));
   });
   await new Promise((r) => pages.listen(0, "127.0.0.1", r)); base = `http://localhost:${pages.address().port}`; ends.push(() => { pages.closeAllConnections(); pages.close(); });
-  const options = { hear: 48, page: base, secret: SECRET };
+  const mojang = createServer((q, r) => { const i = +q.url.at(-1); r.end(JSON.stringify({ name: ["Anna", "Ben", "Cleo"][i], properties: [{ name: "textures", value: btoa(JSON.stringify({ textures: { SKIN: { url: "http://textures.minecraft.net/texture/" + String(i).repeat(64) } } })) }] })); });
+  await new Promise((r) => mojang.listen(0, "127.0.0.1", r)); ends.push(() => { mojang.closeAllConnections(); mojang.close(); });
+  const options = { profiles: `http://127.0.0.1:${mojang.address().port}/`, hear: 48, page: base, secret: SECRET };
   let relay = await serve({ ...options, port: 0 }); const port = relay.port; ends.push(() => relay.close());
 
   const plot = spawn("python3", [PLOT + "/tools/voice_test.py", "serve"], { stdio: ["pipe", "pipe", "inherit"] }); ends.push(() => plot.kill());
@@ -76,6 +78,8 @@ async function main() {
 
   tell({ at: [0, 0, 64, 0, 0] }); tell({ at: [1, -5, 64, 0, 0] }); await join(0);
   await join(1); await join(2); await P[0].waitForFunction(() => W.in > 20, null, { timeout: 10000 }); await wait(1500);
+  const list = (i) => P[i].evaluate(() => [document.getElementById("title").textContent, ...[...document.querySelectorAll("#who li")].map((x) => x.textContent + " " + /texture\/(\d)/.exec(x.firstChild.style.backgroundImage)?.[1])]);
+  await P[0].waitForFunction(() => document.querySelectorAll("#who li").length === 3, null, { timeout: 12000 }).catch(() => {}); check("the list: names and faces of all three, also of who is far off", JSON.stringify(await list(0)) === JSON.stringify(["In voice chat now: 3", "Anna 0", "Ben 1", "Cleo 2"]), await list(0));
   const n0 = await ask({ count: 1 }); await wait(5000); const n1 = await ask({ count: 1 });
   check("20 posts a second, none failed", Math.abs((n1.posts - n0.posts) / (n1.ticks - n0.ticks) - 1) < .02 && n1.failed === 0, `${n1.posts - n0.posts} in ${n1.ticks - n0.ticks} ticks, ${relay.relay.room.missed} missing`);
   const near = await tone(0, 1); check("1 stands 5 blocks to the right of 0: his tone, on the right", near[1] > .01 && near[1] > 2.5 * near[0], near.map(f2));
@@ -113,7 +117,7 @@ async function main() {
   check("  back: connected by themselves, as loud as before, 20 posts a second", Math.abs(sum(await tone(0, 1)) / before - 1) < .2 && Math.abs((n3.posts - n2.posts) / (n3.ticks - n2.ticks) - 1) < .05, `${f2(sum(await tone(0, 1)))} of ${f2(before)}`);
 
   const fresh = await show(1); await wait(1200); check("a used code gets nobody in", fresh !== code[1] && /wrong or too old/.test((await ask({ voice: 1, code: code[1] })).told) && /@voice/.test(await status(1))); check("  and 0 no longer hears 1, who has closed the page", sum(await tone(0, 1)) < 1e-4);
-  tell({ leave: 2 }); await wait(5000); check("2 leaves the plot: disconnected, microphone off", /you left the game/.test(await status(2)) && await P[2].textContent("#connect") === "Connect", await status(2));
+  tell({ leave: 2 }); await wait(5000); await P[0].waitForFunction(() => !/Cleo/.test(document.getElementById("who").textContent), null, { timeout: 8000 }).catch(() => {}); check("  and is off the list", !/Cleo/.test((await list(0)).join())); check("2 leaves the plot: disconnected, microphone off", /you left the game/.test(await status(2)) && await P[2].textContent("#connect") === "Connect", await status(2));
   await P[0].click("#connect"); check("Disconnect", /^Disconnected/.test(await status(0)) && await P[0].evaluate(() => W.ctx.state === "closed" && W.pcs.length === 0));
 }
 const limit = setTimeout(() => { console.log("BAD  took too long"); process.exit(1); }, 150e3);

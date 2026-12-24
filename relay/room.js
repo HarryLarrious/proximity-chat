@@ -1,11 +1,12 @@
 // Who is connected, who is near whom, and what each may know. In memory only, and no calls to any platform.
 //
-// The plot calls a player by a number it made up: this never learns a name or Minecraft id. A browser learns
+// The plot calls a player by a number it made up, and says once which Minecraft account that is: for the list of who is
+// connected (relay.js), which has names and faces but nothing of where anybody is. About the voices a browser learns
 // even less: for each voice in earshot a random id made for that pair, loudness, side and muffling. A voice goes only to those
 // who hear it: from here to there, kept nowhere.
 import { distance, hearing } from "./hearing.js";
 
-const ID = /^\d{1,12}$/;
+const ID = /^\d{1,12}$/, UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const RULES = {
   codeLife: 180e3,        // ms from the code on the page to @voice in the game
   joinWithin: 10e3,       // an open socket that asks for none
@@ -41,15 +42,16 @@ export class Room {
   }
 
   // ---------------------------------------------------------------- the plot
-  /** { e: which run of the plot's loop, n: count, p: [[id, x, y, z, yaw, health]], c: [[code, id]] typed in the game, w: [id, id, 1 if walled] }
+  /** { e: which run of the plot's loop, n: count, p: [[id, x, y, z, yaw, health]], c: [[code, id]] typed in the game, w: [id, id, 1 if walled], i: [[id, uuid]] }
    * Posts overtake each other: an older one only gets the answer. Returns null for nonsense. */
   plot(b, now) {
     if (!b || typeof b !== "object" || !Number.isSafeInteger(b.n) || !["string", "number"].includes(typeof b.e)) return null;
-    const p = b.p ?? [], c = b.c ?? [], w = b.w ?? [];
-    if (![p, c, w].every(Array.isArray) || p.length > 100 || c.length > 100 || !p.every(row)) return null;
+    const p = b.p ?? [], c = b.c ?? [], w = b.w ?? [], i = b.i ?? [];
+    if (![p, c, w, i].every(Array.isArray) || p.length > 100 || c.length > 100 || i.length > 100 || !p.every(row)) return null;
     if (!c.every((q) => Array.isArray(q) && typeof q[0] === "string" && q[0].length <= 40 && ID.test(q[1]))) return null;
     this.posts++; if (Array.isArray(b.x) && b.x.length === 2 && b.x.every(number)) this.bad = b.x;
     const no = c.filter(([code, id]) => !this.claim(code, String(id), now)).map((q) => q[0]);      // sent again until answered, so from any post
+    for (const q of i) { const s = Array.isArray(q) && this.sessions.get(String(q[0])); if (s && !s.uuid && UUID.test(q[1])) { s.uuid = q[1]; this.hooks.known?.(s); } }
     if (b.e !== this.era && b.e !== this.eraBefore) { this.eraBefore = this.era; this.era = b.e; this.seq = b.n - 1; }
     if (b.e === this.era && b.n > this.seq) {
       this.missed += b.n - this.seq - 1; this.seq = b.n; this.postAt = now;
@@ -57,7 +59,7 @@ export class Room {
       const l = w.length === 3 && this.links.get(pair(String(w[0]), String(w[1]))); if (l) { l.shut = w[2] === 1; l.looked = now; }
       this.move(now);
     } else if (b.e === this.era) this.missed--;                            // late, not lost
-    return { e: b.e, n: this.seq, on: [...this.sessions.keys()], every: this.every(now), ask: this.ask(), no, yes: c.map((q) => q[0]).filter((x) => !no.includes(x)), way: this.pace.way };
+    return { e: b.e, n: this.seq, on: [...this.sessions.keys()], every: this.every(now), ask: this.ask(), no, yes: c.map((q) => q[0]).filter((x) => !no.includes(x)), way: this.pace.way, who: [...this.sessions.values()].filter((s) => !s.uuid).map((s) => s.id).slice(0, 10) };
   }
 
   /** That player has typed the code: the browser showing it is his. True also when it already was, as posts repeat it. */

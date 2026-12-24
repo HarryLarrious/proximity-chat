@@ -176,3 +176,27 @@ function drop(c, id) {
   p.gain.gain.cancelScheduledValues(0); p.gain.gain.setTargetAtTime(0, c.sound.currentTime, .02);
   setTimeout(() => p.pan.disconnect(), 200);
 }
+
+// ---- who is connected
+let told = "";
+/** Names and faces of all who are in voice chat, also for who is not. A face is cut out of the skin: 8 by 8 pixels of 64, and the hat over it. */
+async function who() {
+  if (document.hidden) return;
+  const title = document.getElementById("title"), list = document.getElementById("who");
+  let all; try { const r = await fetch(`https://${RELAY}/who`); all = r.ok ? await r.json() : null; } catch { all = null; }
+  if (JSON.stringify(all) === told) return;
+  told = JSON.stringify(all); title.hidden = !all;
+  if (all) title.textContent = all.length ? `In voice chat now: ${all.length}` : "Nobody is in voice chat right now.";
+  list.replaceChildren(...(all ?? []).filter((x) => x.name).map(({ name, skin }) => {
+    const row = document.createElement("li"), face = document.createElement("i");
+    if (skin) {
+      face.style.backgroundImage = `url("${skin}"), url("${skin}")`; face.style.backgroundSize = "256px auto"; face.style.backgroundPosition = "-160px -32px, -32px -32px";
+      const whole = new Image();                              // the oldest skins, half as high, have a black square for a hat: without it, as in the game
+      whole.onload = () => { if (whole.naturalHeight < whole.naturalWidth) { face.style.backgroundImage = `url("${skin}")`; face.style.backgroundPosition = "-32px -32px"; } };
+      whole.src = skin;
+    }
+    row.append(face, name);
+    return row;
+  }));
+}
+who(); setInterval(who, 5000); document.addEventListener("visibilitychange", who);

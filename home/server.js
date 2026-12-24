@@ -9,10 +9,11 @@ export function serve({ port, ...options }) {
   const relay = new Relay(options);
   // Cloudflare writes the visitor's address into this header, over whatever he sent, and only the tunnel gets here.
   const address = (q) => String(q.headers["cf-connecting-ip"] ?? "this computer").slice(0, 45);
-  const say = (r, status, body) => { r.writeHead(status, HEADERS); r.end(JSON.stringify(body)); };
+  const say = (r, status, body, more) => { r.writeHead(status, { ...HEADERS, ...more }); r.end(JSON.stringify(body)); };
 
   const http = createServer({ maxHeaderSize: 8192, requestTimeout: 10e3, headersTimeout: 10e3, keepAliveTimeout: 95e3 }, (q, r) => {
     if (!relay.allowed(address(q))) return say(r, 429, { error: "too many" });
+    if (q.method === "GET" && q.url === "/who") return say(r, 200, relay.who(), { "access-control-allow-origin": options.page });
     if (q.method !== "POST" || q.url !== "/plot") return say(r, 404, { error: "nothing here" });
     const parts = []; let n = 0;
     q.on("data", (d) => { n += d.length; if (n <= POST_MOST) parts.push(d); else { parts.length = 0; if (n > 1e6) q.destroy(); } });

@@ -13,7 +13,8 @@ for example `@voice 123456`.
   whole plot, as many as DiamondFire takes. It also tells everybody in chat when the relay comes or goes.
 - **The relay** (`relay/`, and `home/` round it) runs on one's own computer behind a Cloudflare Tunnel, so no port is open and nobody sees its
   address. It works out what each hears and tells the browsers that and nothing else: no names, places, distances or numbers. It stores
-  nothing and knows players only by a random number.
+  nothing. For the list on the page the plot tells it once which Minecraft account a player is, and it asks Mojang for name and skin; everybody who
+  opens the page sees who is connected, not where.
 - **The voices** go through the relay too, as Opus in pieces of 20 ms, and only to those who hear them just now. Browsers never connect to each
   other, so nobody sees another's address. In silence nothing is sent. About 30 kbit/s for each voice and each who hears it, plus what the network adds.
 
