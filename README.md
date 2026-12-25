@@ -8,7 +8,10 @@ for example `@voice 123456`.
 
 ## How it works
 
-- **The page** (`index.html`, `voice.js`) is on GitHub Pages. No framework, nothing from elsewhere.
+- **The page** (`index.html`, `voice.js`, `mic.js`) is on GitHub Pages. No framework, nothing from elsewhere.
+- **Noise** is taken out in the speaker's own browser, before anything is sent: `mic.js` runs RNNoise (`rnnoise.wasm`) in the sound thread, about 10 ms
+  of delay. It also says whether somebody speaks, and only then is anything sent, so a keyboard alone stays unheard. Other people talking in the room do not.
+  Without the model the page goes on with the browser's own filter. Whose work it is: `rnnoise.txt`.
 - **The plot** (`src/voice.tc` in tc-m4a1) posts where the connected players are, every tick once there are two: one web request a tick for the
   whole plot, as many as DiamondFire takes. It also tells everybody in chat when the relay comes or goes.
 - **The relay** (`relay/`, and `home/` round it) runs on one's own computer behind a Cloudflare Tunnel, so no port is open and nobody sees its
@@ -16,7 +19,7 @@ for example `@voice 123456`.
   nothing. For the list on the page the plot tells it once which Minecraft account a player is, and it asks Mojang for name and skin; everybody who
   opens the page sees who is connected, not where.
 - **The voices** go through the relay too, as Opus in pieces of 20 ms, and only to those who hear them just now. Browsers never connect to each
-  other, so nobody sees another's address. In silence nothing is sent. About 30 kbit/s for each voice and each who hears it, plus what the network adds.
+  other, so nobody sees another's address. Without speech nothing is sent. About 30 kbit/s for each voice and each who hears it, plus what the network adds.
 
 ## Setting it up, once
 
@@ -37,10 +40,10 @@ Git ignores `secrets.json`, `tunnel.json` and `run/`: never add them, all else h
 ## Tests
 
 ```bash
-npm i && npm test                       # the relay and its server
+npm i && npm test                       # the relay, its server and the microphone's code
 npm run day                             # a day in fast time
 node test/load.mjs                      # what it costs
-npm run e2e                             # all of it with real browsers on this computer; needs tc-m4a1 next to this folder
+npm run e2e                             # noise isolation, then all of it with real browsers on this computer; needs tc-m4a1 next to this folder
 ```
 
 ## Good to know

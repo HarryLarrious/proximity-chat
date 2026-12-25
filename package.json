@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/unit.mjs test/fronts.mjs",
+    "test": "node --test test/unit.mjs test/fronts.mjs test/mic.mjs",
     "day": "node test/day.mjs",
-    "e2e": "node test/e2e.mjs"
+    "e2e": "node test/isolation.mjs && node test/e2e.mjs"
   },
   "dependencies": {
     "ws": "^8.0.0"

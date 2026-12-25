@@ -57,7 +57,7 @@ test("the Node process", async () => {
 
 test("the page", () => {
   const page = readFileSync(HERE + "voice.js", "utf8"), frame = readFileSync(HERE + "index.html", "utf8");
-  assert.ok(!/RTCPeerConnection|localhost|127\.0|debug|location\.search/.test(page)); assert.match(page, /wss:\/\/\$\{RELAY\}/); assert.match(frame, /default-src 'none'; script-src 'self'; connect-src wss: https:; img-src https:\/\/textures\.minecraft\.net;/); assert.ok(!/innerHTML/.test(page));
+  assert.ok(!/RTCPeerConnection|localhost|127\.0|debug|location\.search/.test(page)); assert.match(page, /wss:\/\/\$\{RELAY\}/); assert.match(frame, /default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src wss: https: 'self'; img-src https:\/\/textures\.minecraft\.net;/); assert.ok(!/innerHTML/.test(page));
 });
 
 test("./voice: one command for the relay and the tunnel", { timeout: 60e3 }, async () => {

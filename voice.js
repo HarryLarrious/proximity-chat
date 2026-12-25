@@ -22,31 +22,33 @@ mute.onclick = () => {
   mute.textContent = track.enabled ? "Mute" : "Unmute";
 };
 
-const OPUS = (rate) => ({ codec: "opus", sampleRate: rate, numberOfChannels: 1, bitrate: 32000, opus: { frameDuration: 20000, application: "voip", signal: "voice" } });
+const OPUS = { codec: "opus", sampleRate: 48000, numberOfChannels: 1, bitrate: 32000, opus: { frameDuration: 20000, application: "voip", signal: "voice" } };
 
 async function start() {
   const c = call = { peers: new Map(), last: 0, pass: "", tries: 0, in: false };
   connect.textContent = "Disconnect";
   try { c.sound = new AudioContext({ latencyHint: "interactive", sampleRate: 48000 }); } catch { c.sound = new AudioContext({ latencyHint: "interactive" }); }       // now, while the click counts
-  const can = window.AudioEncoder && window.AudioDecoder && c.sound.audioWorklet && (await AudioEncoder.isConfigSupported(OPUS(48000)).catch(() => ({}))).supported;
+  const can = window.AudioEncoder && window.AudioDecoder && c.sound.audioWorklet && (await AudioEncoder.isConfigSupported(OPUS).catch(() => ({}))).supported;
   if (call !== c) return;
   if (!can) return stop("This browser is too old for it. Use a current Chrome, Edge or Firefox.");
   say("Waiting for the microphone.");
-  try {
-    c.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const model = await fetch("rnnoise.wasm", { signal: AbortSignal.timeout(8000) }).then((r) => r.arrayBuffer()).then((m) => WebAssembly.validate(m) ? m : null).catch(() => null);
+  if (call !== c) return;
+  try {                                                                   // the model does better without the browser's filter before it; that is for when it is missing
+    c.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: !model, autoGainControl: true } });
   } catch {
     return call === c && stop("The browser did not allow the microphone.");
   }
   if (call !== c) return c.mic.getTracks().forEach((t) => t.stop());
-  try { await listen(c); } catch { return call === c && stop("The microphone could not be used."); }
+  try { await listen(c, model); } catch { return call === c && stop("The microphone could not be used."); }
   if (call !== c) return;
   say("Connecting.");
   open(c);
 }
 
 // ---- one's own voice
-/** From the microphone to the relay, in pieces of 20 ms: 1 at the start of a word, else 0, and the sound as Opus. In silence nothing is sent. */
-async function listen(c) {
+/** From the microphone to the relay, in pieces of 20 ms: 1 at the start of a word, else 0, and the sound as Opus. Without speech nothing is sent. */
+async function listen(c, model) {
   let from;
   try { from = c.sound.createMediaStreamSource(c.mic); } catch {          // Firefox: only at the microphone's own rate
     c.sound.close(); c.sound = new AudioContext({ latencyHint: "interactive" }); from = c.sound.createMediaStreamSource(c.mic);
@@ -54,21 +56,21 @@ async function listen(c) {
   c.sound.resume();
   await c.sound.audioWorklet.addModule("mic.js");
   if (call !== c) return;
-  const rate = c.sound.sampleRate, tap = new AudioWorkletNode(c.sound, "mic", { channelCount: 1, channelCountMode: "explicit" });
+  const tap = new AudioWorkletNode(c.sound, "mic", { channelCount: 1, channelCountMode: "explicit", processorOptions: { model } });
   let first = 0, at = 0, open = 0; const before = [];                     // the last pieces of silence: a word starts before it is loud
   c.coder = new AudioEncoder({
     output: (q) => { const d = new Uint8Array(1 + q.byteLength); d[0] = first; first = 0; q.copyTo(d.subarray(1)); if (ready(c)) c.socket.send(d); },
     error: () => call === c && stop("The browser could not go on. Press Connect to try again."),
   });
-  c.coder.configure(OPUS(rate));
-  const code = (piece) => { const d = new AudioData({ format: "f32-planar", sampleRate: rate, numberOfFrames: piece.length, numberOfChannels: 1, timestamp: at, data: piece }); at += 20000; c.coder.encode(d); d.close(); };
-  tap.port.onmessage = ({ data }) => {
+  c.coder.configure(OPUS);
+  const code = (piece) => { const d = new AudioData({ format: "f32-planar", sampleRate: 48000, numberOfFrames: piece.length, numberOfChannels: 1, timestamp: at, data: piece }); at += 20000; c.coder.encode(d); d.close(); };
+  tap.port.onmessage = ({ data: { piece, speech } }) => {
     if (call !== c || c.coder.state !== "configured") return;
     if (open && !c.talked) { c.talked = 1; tell(c); }
-    if (Math.sqrt(data.reduce((a, x) => a + x * x, 0) / data.length) > .002) { if (!open) first = 1; open = 20; } else if (open) open--;
-    if (!open || !ready(c)) { before.push(data); if (before.length > 3) before.shift(); return; }
+    if (speech > (open ? .5 : .8) && Math.sqrt(piece.reduce((a, x) => a + x * x, 0) / piece.length) > .002) { if (!open) first = 1; open = 20; } else if (open) open--;
+    if (!open || !ready(c)) { before.push(piece); if (before.length > 3) before.shift(); return; }
     while (before.length) code(before.shift());
-    code(data);
+    code(piece);
   };
   from.connect(tap).connect(c.sound.destination);                         // (it gives out silence, but is only run when it leads somewhere)
 }

@@ -1,6 +1,6 @@
 // Everything together on this computer: the plot's own code (tools/voice_test.py serve, in the repository tc-m4a1 next to this one), the relay's Node process and
 // three headless browsers with the real page, each with a microphone that plays another tone. What
-// comes out of a page is measured in it. Needs Chrome or Chromium.
+// comes out of a page is measured in it. The page does not get rnnoise.wasm here, which would take a tone for noise: isolation.mjs is for that. Needs Chrome or Chromium.
 //   CHROME=/path/to/chrome node test/e2e.mjs
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
