@@ -7,7 +7,7 @@ const PASS = 24 * 3600e3;                            // how long a browser whose
 const RENEW = 3600e3;                                // how often it gets a new pass for that
 const PROFILES = "https://sessionserver.mojang.com/session/minecraft/profile/", FRESH = 600e3, AGAIN = 60e3;     // names and skins: how long one is good, when to try again
 const SKIN = /^https?:(\/\/textures\.minecraft\.net\/texture\/[0-9a-f]{20,80})$/;
-const PER_SECOND = 40, BURST = 80;                   // requests from one address; the plot makes 20 a second
+const PER_SECOND = 100, BURST = 200;                 // requests from one address; a plot makes 20 a second, and several may share one
 
 const enc = new TextEncoder();
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");

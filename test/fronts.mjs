@@ -51,7 +51,7 @@ test("the Node process", async () => {
   }
   const from = (ip) => fetch(base + "/plot", { method: "POST", body: "{}", headers: { "cf-connecting-ip": ip, "x-forwarded-for": String(Math.random()) } }).then((r) => r.status);
   const l = await fetch(base + "/who"); assert.equal(l.status, 200); assert.equal(l.headers.get("access-control-allow-origin"), PAGE); assert.deepEqual(await l.json(), []); assert.equal((await fetch(base + "/who", { method: "POST" })).status, 404);
-  const many = await Promise.all(Array.from({ length: 150 }, () => from("198.51.100.1"))); assert.ok(many.includes(429)); assert.equal(await from("198.51.100.2"), 401);
+  const many = await Promise.all(Array.from({ length: 350 }, () => from("198.51.100.1"))); assert.ok(many.includes(429)); assert.equal(await from("198.51.100.2"), 401);
   s.close();
 });
 

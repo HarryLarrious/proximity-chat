@@ -89,7 +89,7 @@ test("posts that overtake each other, a loop that starts anew, and nonsense", ()
   assert.equal(t.room.plot({ e: "1", n: t.n - 1, p: p(40) }, t.now).n, t.n); assert.equal(a.hears()[0][0], g);
   t.room.plot({ e: "2", n: 1, p: p(30) }, t.now); assert.ok(a.hears()[0][0] < g);
   t.room.plot({ e: "1", n: 9999, p: p(3) }, t.now); assert.ok(a.hears()[0][0] < g);                         // the old one, late
-  assert.equal(t.room.plot({ e: "2", n: 5e6, p: p(30) }, t.now).n, 5e6); t.room.seq = 1;                    // three days at 20 a second
+  assert.equal(t.room.plot({ e: "2", n: 5e6, p: p(30) }, t.now).n, 5e6); t.room.plots.get("2").seq = 1;                    // three days at 20 a second
   for (const b of [null, 1, [], {}, { e: 1 }, { e: "1", n: "x" }, { e: "2", n: 5, p: [["1", 0]] }, { e: "2", n: 5, p: [["1", 0, NaN, 0, 0, 0]] }, { e: "2", n: 5, p: [["1", 0, "7", 0, 0, 0]] },
     { e: "2", n: 5, p: [["__proto__", 0, 0, 0, 0, 0]] }, { e: "2", n: 5, c: [[123456, "1"]] }, { e: "2", n: 5, c: [["9".repeat(41), "1"]] }, { e: "2", n: 5, c: [["123456", "x"]] }, { e: "2", n: 5, p: Array(101).fill(p(1)[0]) }]) assert.equal(t.room.plot(b, t.now), null, JSON.stringify(b));
 });
@@ -109,6 +109,39 @@ test("the plot goes quiet: voices stay, fade out within a minute, and come back 
   assert.ok(before < .02); quiet(5); assert.ok(a.last("gone") && b.last("gone")); assert.ok(a.open && b.open);
   t.era = "2"; t.n = 0; t.pass(1000); assert.equal(a.hears()[0][0], g);
   quiet(700); assert.equal(a.last("bye").why, "plot"); assert.equal(t.room.sessions.size, 0);
+});
+
+/** A second plot on the same relay, posting on its own. */
+function second(t, era = "B") {
+  const q = { at: {}, n: 0, era };
+  q.post = (more = {}) => t.room.plot({ e: q.era, n: ++q.n, p: Object.entries(q.at).map(([id, x]) => [id, ...x]), c: [], w: [], ...more }, t.now);
+  q.join = (id, x, z = 0) => { q.at[id] = [x, 64, z, 0, 20]; const b = t.browser("b" + id); b.say({ t: "new" }); assert.deepEqual(q.post({ c: [[b.last("code").code, id]] }).yes, [b.last("code").code]); q.post(); return b; };
+  return q;
+}
+const both = (t, q, ms, one = true, two = true) => { for (let i = 0; i < ms; i += 50) { t.now += 50; if (one) t.post(); if (two) q.post(); if (t.now % 1000 === 0) t.room.tick(t.now); } };
+
+test("two plots at once: each hears its own, and neither gets in the other's way", () => {
+  const t = setting(), a = t.join("1", 0), b = t.join("2", 4), g = a.hears()[0][0], q = second(t);
+  both(t, q, 40e3); assert.equal(a.hears()[0][0], g); assert.equal(t.room.sessions.size, 2);                                      // an empty one beside it, longer than anybody may be missing
+  const c = q.join("3", 1), d = q.join("4", 3); both(t, q, 40e3);                                                               // at the same place as the first two
+  for (const x of [a, b, c, d]) { assert.ok(x.open); assert.equal(x.hears().length, 1); } assert.equal(t.room.links.size, 2);
+  a.talk(); assert.deepEqual([a, b, c, d].map((x) => x.played.length), [0, 1, 0, 0]); d.talk(); assert.deepEqual([a, b, c, d].map((x) => x.played.length), [0, 1, 1, 0]);
+  assert.deepEqual(t.post().ask.sort(), ["1", "2"]); assert.deepEqual(q.post().ask.sort(), ["3", "4"]); q.post({ w: ["3", "4", 1] }); assert.ok(c.hears()[0][2] > a.hears()[0][2]);
+  assert.deepEqual(t.post().who.sort(), ["1", "2"]); assert.equal(t.post().n, t.n); assert.equal(q.post().n, q.n); assert.equal(t.room.missed, 0);
+  delete q.at["4"]; both(t, q, 4e3); assert.equal(d.last("bye").why, "left"); assert.ok(a.open && b.open && c.open); assert.equal(a.hears()[0][0], g);      // leaves the second plot
+  assert.equal(q.post().every, 60); assert.equal(t.post().every, 1);                                                              // one alone needs no haste, two on the other do
+});
+
+test("two plots: one falls silent or starts anew, the other notices nothing", () => {
+  const t = setting(), a = t.join("1", 0), b = t.join("2", 4), g = a.hears()[0][0], q = second(t), c = q.join("3", 1), d = q.join("4", 3), h = c.hears()[0][0];
+  both(t, q, 3e3, true, false); q.era = "C"; q.n = 0; const before = q.at; q.at = {}; q.post(); q.at = before; both(t, q, 1e3);      // a new loop: its first post has nobody yet
+  assert.ok(c.open && d.open); assert.equal(c.hears()[0][0], h); assert.equal(a.hears()[0][0], g);
+  t.room.plot({ e: "B", n: 9999, p: [["3", 900, 64, 0, 0, 20], ["4", 0, 64, 0, 0, 20]] }, t.now); q.post(); assert.equal(c.hears()[0][0], h);       // the old loop's last post, late
+  both(t, q, 30e3, true, false); assert.ok(c.hears()[0][0] < h && c.hears()[0][0] > 0); assert.equal(a.hears()[0][0], g);              // fades there only
+  both(t, q, 45e3, true, false); assert.equal(c.last("gone") !== undefined, true); assert.ok(c.open && a.open);
+  both(t, q, 1e3); assert.equal(c.hears()[0][0], h);                                                                               // and is back
+  both(t, q, 700e3, true, false); assert.equal(c.last("bye").why, "plot"); assert.ok(a.open && b.open); assert.equal(a.hears()[0][0], g);
+  both(t, q, 2e3, true, false); assert.equal(t.room.plots.size, 1);                                                                // nothing kept of it
 });
 
 test("voices: to those who hear them, to nobody else", () => {
@@ -175,5 +208,5 @@ test("the relay round it: secret, passes, the list, and a restart", async (q) =>
   const a2 = await back(pass), b2 = await back(b.last("in").pass); await post({ e: "2" }); assert.ok(a2.last("hear") && b2.last("hear"));
   for (const bad of ["", pass + "0", pass.replace(/^1/, "2"), pass.replace(/\.(\d)/, (_, d) => "." + (+d + 1) % 10), "1." + (now + 1e6) + "." + "0".repeat(64)]) assert.equal((await back(bad)).open, false, bad);
   now += 24 * 3600e3 + 1; assert.equal((await back(pass)).last("bye").why, "code");
-  let ok = 0; for (let i = 0; i < 200; i++) ok += r.allowed("y"); assert.equal(ok, 80); assert.ok(r.allowed("z")); now += 1000; assert.ok(r.allowed("y")); now += 11e3; r.second(); assert.equal(r.seen.size, 0);
+  let ok = 0; for (let i = 0; i < 400; i++) ok += r.allowed("y"); assert.equal(ok, 200); assert.ok(r.allowed("z")); now += 1000; assert.ok(r.allowed("y")); now += 11e3; r.second(); assert.equal(r.seen.size, 0);
 });

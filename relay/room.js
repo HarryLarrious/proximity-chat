@@ -1,5 +1,9 @@
 // Who is connected, who is near whom, and what each may know. In memory only, and no calls to any platform.
 //
+// Several plots may post at once. A plot is known by its run ("e"), and a player belongs to the one whose posts he is in; nobody hears
+// another plot. Every plot is told everybody who is connected and answers for those it knows: that way a plot whose loop starts anew, under
+// another run, finds its players again. Their numbers are twelve random digits, so no two plots use the same.
+//
 // The plot calls a player by a number it made up, and says once which Minecraft account that is: for the list of who is
 // connected (relay.js), which has names and faces but nothing of where anybody is. About the voices a browser learns
 // even less: for each voice in earshot a random id made for that pair, loudness, side and muffling. A voice goes only to those
@@ -31,11 +35,11 @@ export class Room {
   constructor({ hear = 48, hooks = {}, now = 0 } = {}) {
     this.hear = hear; this.hooks = hooks;
     this.codes = new Map();       // code -> { s, id, until }: shown by the browser s, typed in the game by id
-    this.people = new Map();      // id -> { x, y, z, yaw, alive }
+    this.plots = new Map();       // run -> { era, seq, postAt, people: id -> { x, y, z, yaw, alive } }
     this.sessions = new Map();    // id -> socket's record, let in
     this.waiting = new Set();     // and not yet
     this.links = new Map();       // "a|b" -> { id, raw, key, a, b, outside, shut, looked, toA, toB }: a pair; toA: a hears b
-    this.era = this.eraBefore = null; this.seq = 0; this.postAt = now; this.posts = this.missed = 0;
+    this.postAt = now; this.posts = this.missed = 0;          // postAt: the last from any plot
     this.pace = { every: 1, way: 1 };     // once two are connected: ticks between posts; way 1: the plot asks for every answer. Of posts
                                           // whose answer it does not ask for, DiamondFire loses most (seen 2026-12-24)
     this.bad = [0, 0];            // what the plot says went wrong on its side
@@ -50,47 +54,54 @@ export class Room {
     if (![p, c, w, i].every(Array.isArray) || p.length > 100 || c.length > 100 || i.length > 100 || !p.every(row)) return null;
     if (!c.every((q) => Array.isArray(q) && typeof q[0] === "string" && q[0].length <= 40 && ID.test(q[1]))) return null;
     this.posts++; if (Array.isArray(b.x) && b.x.length === 2 && b.x.every(number)) this.bad = b.x;
-    const no = c.filter(([code, id]) => !this.claim(code, String(id), now)).map((q) => q[0]);      // sent again until answered, so from any post
-    for (const q of i) { const s = Array.isArray(q) && this.sessions.get(String(q[0])); if (s && !s.uuid && UUID.test(q[1])) { s.uuid = q[1]; this.hooks.known?.(s); } }
-    if (b.e !== this.era && b.e !== this.eraBefore) { this.eraBefore = this.era; this.era = b.e; this.seq = b.n - 1; }
-    if (b.e === this.era && b.n > this.seq) {
-      this.missed += b.n - this.seq - 1; this.seq = b.n; this.postAt = now;
-      this.people = new Map(); for (const [id, x, y, z, yaw, health] of p) this.people.set(String(id), { x, y, z, yaw, alive: health > 0 });
+    const no = c.filter(([code, id]) => !this.claim(code, String(id), now, b.e)).map((q) => q[0]);      // sent again until answered, so from any post
+    for (const q of i) { const s = Array.isArray(q) && this.sessions.get(String(q[0])); if (s && s.plot === b.e && !s.uuid && UUID.test(q[1])) { s.uuid = q[1]; this.hooks.known?.(s); } }
+    let plot = this.plots.get(b.e); if (!plot) this.plots.set(b.e, plot = { era: b.e, seq: b.n - 1, postAt: now, people: new Map() });
+    if (b.n > plot.seq) {
+      this.missed += b.n - plot.seq - 1; plot.seq = b.n; plot.postAt = this.postAt = now;
+      plot.people = new Map(); for (const [id, x, y, z, yaw, health] of p) plot.people.set(String(id), { x, y, z, yaw, alive: health > 0 });
+      for (const id of plot.people.keys()) { const s = this.sessions.get(id); if (s && s.plot !== b.e && !s.left.has(b.e)) { if (s.plot !== null) s.left.add(s.plot); s.plot = b.e; } }      // left: a run that is over may still have a post on its way
       const l = w.length === 3 && this.links.get(pair(String(w[0]), String(w[1]))); if (l) { l.shut = w[2] === 1; l.looked = now; }
-      this.move(now);
-    } else if (b.e === this.era) this.missed--;                            // late, not lost
-    return { e: b.e, n: this.seq, on: [...this.sessions.keys()], every: this.every(now), ask: this.ask(), no, yes: c.map((q) => q[0]).filter((x) => !no.includes(x)), way: this.pace.way, who: [...this.sessions.values()].filter((s) => !s.uuid).map((s) => s.id).slice(0, 10) };
+      this.move(now, plot);
+    } else this.missed--;                                                  // late, not lost
+    return { e: b.e, n: plot.seq, on: [...this.sessions.keys()], every: this.every(now, plot), ask: this.ask(plot), no, yes: c.map((q) => q[0]).filter((x) => !no.includes(x)), way: this.pace.way, who: [...this.sessions.values()].filter((s) => !s.uuid && s.plot === b.e).map((s) => s.id).slice(0, 10) };
   }
 
   /** That player has typed the code: the browser showing it is his. True also when it already was, as posts repeat it. */
-  claim(code, id, now) {
+  claim(code, id, now, era) {
     const c = this.codes.get(code);
     if (!c || c.until < now) return false;
     if (c.id) return c.id === id;
-    if (!this.enter(c.s, id, now)) return false;
+    if (!this.enter(c.s, id, now, era)) return false;
     c.id = id; c.s = null;
     return true;
   }
 
-  /** Ticks to the next post: every one as soon as two are connected. */
-  every(now) {
-    if (this.sessions.size >= 2 || this.pace.always) return this.pace.every;       // always: to measure with nobody connected
-    for (const id of this.sessions.keys()) if (!this.people.has(id)) return RULES.soon;
-    return RULES.idle;
+  /** Where a session's player is, by the last post of his plot. */
+  at(s) { return this.plots.get(s?.plot)?.people.get(s.id); }
+
+  /** Ticks to this plot's next post: every one as soon as two of its players are connected. */
+  every(now, plot) {
+    let own = 0, wait = false;
+    for (const s of this.sessions.values()) {
+      if (s.plot === plot.era) { own++; if (!plot.people.has(s.id)) wait = true; }
+      else if (now - (this.plots.get(s.plot)?.postAt ?? 0) > 1e3) wait = true;               // nobody's just now: perhaps this plot's
+    }
+    return own >= 2 || this.pace.always ? this.pace.every : wait ? RULES.soon : RULES.idle;       // always: to measure with nobody connected
   }
 
-  /** The pair in earshot whose wall was looked for longest ago. */
-  ask() {
+  /** The pair in earshot on this plot whose wall was looked for longest ago. */
+  ask(plot) {
     let best = null;
-    for (const l of this.links.values()) if (l.near && (!best || l.looked < best.looked)) best = l;
+    for (const l of this.links.values()) if (l.near && this.sessions.get(l.a)?.plot === plot.era && (!best || l.looked < best.looked)) best = l;
     return best ? [best.a, best.b] : [];
   }
 
   // ---------------------------------------------------------------- pairs
-  move(now) {
+  move(now, plot) {
     const on = [];
-    for (const s of this.sessions.values()) {
-      const at = this.people.get(s.id);
+    for (const s of this.sessions.values()) if (s.plot === plot.era) {
+      const at = plot.people.get(s.id);
       if (at) { s.seen = true; s.lostAt = 0; } else if (s.seen) s.lostAt ||= now;
       if (s.ready) on.push([s, at]);
     }
@@ -106,7 +117,7 @@ export class Room {
         this.links.set(q.key, q);
       }
     }
-    this.sound();
+    this.sound(plot);
   }
 
   unlink(l) {
@@ -115,10 +126,12 @@ export class Room {
   }
 
   /** Tells each what it hears now, if that has changed: { pair's id: [gain, pan, muffle] }. Whoever is not in it is silent. */
-  sound(fade = 1) {
+  sound(plot, fade = 1) {
     const out = new Map();
     for (const l of this.links.values()) {
-      const a = this.people.get(l.a), b = this.people.get(l.b);
+      const sa = this.sessions.get(l.a), sb = this.sessions.get(l.b);
+      if (sa?.plot !== plot.era && sb?.plot !== plot.era) continue;
+      const a = sa?.plot === sb?.plot && plot.people.get(l.a), b = plot.people.get(l.b);
       l.toA = l.toB = false;
       if (!a || !b) continue;
       for (const [me, from, to] of [[l.a, b, a], [l.b, a, b]]) {
@@ -129,7 +142,7 @@ export class Room {
         const q = out.get(me); if (q) q[l.id] = h; else out.set(me, { [l.id]: h });
       }
     }
-    for (const s of this.sessions.values()) if (s.ready) {
+    for (const s of this.sessions.values()) if (s.ready && s.plot === plot.era) {
       const l = out.get(s.id) ?? {}, text = JSON.stringify(l);
       if (text !== s.said) { s.said = text; s.send({ t: "hear", l }); }
     }
@@ -154,8 +167,8 @@ export class Room {
   /** For ./voice status: one line for each who is connected, without saying who. Pieces of voices sent and got, how many are in earshot. */
   lines() {
     return [...this.sessions.values()].map((s) => {
-      const at = this.people.get(s.id); let near = 0, best = Infinity;
-      for (const o of this.sessions.values()) if (o !== s && at && this.people.has(o.id)) { const d = distance(at, this.people.get(o.id)); if (d < best) best = d; }
+      const at = this.at(s); let near = 0, best = Infinity;
+      for (const o of this.sessions.values()) if (o !== s && at && o.plot === s.plot && this.at(o)) { const d = distance(at, this.at(o)); if (d < best) best = d; }
       for (const l of this.links.values()) if ((l.a === s.id && l.toA) || (l.b === s.id && l.toB)) near++;
       return { sent: s.talked ?? 0, got: s.heard ?? 0, near, best: Number.isFinite(best) ? Math.round(best) : null, onPlot: !!at, alive: !!at?.alive };
     });
@@ -166,7 +179,7 @@ export class Room {
   open(address, send, shut, now, play = () => {}) {
     let same = 0; for (const s of this.waiting) if (s.address === address) same++;
     if (this.waiting.size >= RULES.waiting || same >= RULES.perAddress) return null;
-    const s = { id: null, address, send, play, shut, born: now, ready: false, seen: false, lostAt: 0, said: "{}", clips: RULES.clipBurst, clipAt: now, asked: false, code: null, over: false };
+    const s = { id: null, address, send, play, shut, born: now, plot: null, left: new Set(), ready: false, seen: false, lostAt: 0, said: "{}", clips: RULES.clipBurst, clipAt: now, asked: false, code: null, over: false };
     this.waiting.add(s);
     return s;
   }
@@ -186,11 +199,12 @@ export class Room {
     s.send({ t: "code", code: s.code });
   }
 
-  /** Lets a socket in as that player. */
-  enter(s, id, now) {
+  /** Lets a socket in as that player, of that plot if it is known. */
+  enter(s, id, now, era = null) {
     if (s.over || s.id) return false;
     if (this.sessions.size >= RULES.most && !this.sessions.has(id)) { this.end(s, "full"); return false; }
-    const old = this.sessions.get(id); if (old) this.end(old, "elsewhere");
+    const old = this.sessions.get(id); if (old) { s.left = old.left; era ??= old.plot; this.end(old, "elsewhere"); }
+    s.plot = era; s.left.delete(era);
     this.waiting.delete(s); s.id = id; s.address = null; s.born = now;
     this.sessions.set(id, s);
     this.hooks.ready?.(s);
@@ -200,7 +214,7 @@ export class Room {
   admit(s, now) {
     if (s.over) return;
     s.ready = true;
-    if (now - this.postAt < RULES.fadeFrom) this.move(now);
+    const plot = this.plots.get(s.plot); if (plot && now - plot.postAt < RULES.fadeFrom) this.move(now, plot);
   }
 
   /** `why` is all a browser is told. */
@@ -220,14 +234,22 @@ export class Room {
 
   /** Once a second. */
   tick(now) {
-    const silent = now - this.postAt;
     for (const [k, c] of this.codes) if (c.until < now) this.codes.delete(k);
     for (const s of [...this.waiting]) if (s.code ? !this.codes.has(s.code) : now - s.born > RULES.joinWithin) this.end(s, "late");
+    const used = new Set();
     for (const s of [...this.sessions.values()]) {
+      const silent = now - (this.plots.get(s.plot) ?? this).postAt; used.add(s.plot);
       if (silent > RULES.quiet && now - s.born > RULES.quiet) this.end(s, "plot");
       else if (silent < RULES.fadeFrom && (s.lostAt ? now - s.lostAt > RULES.gone : !s.seen && now - s.born > RULES.unseen)) this.end(s, "left");
     }
-    if (silent >= RULES.fadeTo) for (const l of [...this.links.values()]) this.unlink(l);
-    else if (silent >= RULES.fadeFrom) this.sound((RULES.fadeTo - silent) / (RULES.fadeTo - RULES.fadeFrom));
+    for (const l of [...this.links.values()]) {
+      const a = this.sessions.get(l.a).plot, b = this.sessions.get(l.b).plot;
+      if (now - (this.plots.get(a) ?? this).postAt >= RULES.fadeTo || (a !== b && now - (l.outside ||= now) >= RULES.hold)) this.unlink(l);
+    }
+    for (const [k, plot] of this.plots) {
+      const silent = now - plot.postAt;
+      if (silent >= RULES.fadeTo && !used.has(k)) this.plots.delete(k);
+      else if (silent >= RULES.fadeFrom && silent < RULES.fadeTo) this.sound(plot, (RULES.fadeTo - silent) / (RULES.fadeTo - RULES.fadeFrom));
+    }
   }
 }
